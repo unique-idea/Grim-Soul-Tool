@@ -91,6 +91,8 @@ namespace Engine.Enums
         MandrakeTincture,
         PumpkinSeeds,
         EmptyVial,
+        CatFood,
+        DogFood,
         Unknown, // Fallback for unrecognised items
     }
 }

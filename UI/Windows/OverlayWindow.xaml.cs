@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
@@ -176,12 +176,22 @@ namespace UI.Windows
                 HasInterval = false
             };
 
+            // R7: Scan Text (single OCR rectangle for location/status text, no grid)
+            var r7 = new SubRegion(7, "Scan Text", Color.FromRgb(179, 136, 255), 20, 80, 220, 48, rows: 1, columns: 1)
+            {
+                HasGrid = false,
+                HasGridSettings = false,
+                HasInterval = true,
+                ScanIntervalMs = 2000
+            };
+
             _subRegions.Add(r1);
             _subRegions.Add(r2);
             _subRegions.Add(r3);
             _subRegions.Add(r4);
             _subRegions.Add(r5);
             _subRegions.Add(r6);
+            _subRegions.Add(r7);
 
             foreach (var r in _subRegions)
             {
@@ -1197,7 +1207,7 @@ namespace UI.Windows
                 BorderBrush = region.BorderBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
-                Margin = region.Id == 1 ? new Thickness(0, -18, 0, 0) : new Thickness(3),
+                Margin = (region.Id == 1 || region.Id == 7) ? new Thickness(0, -18, 0, 0) : new Thickness(3),
                 Padding = new Thickness(5, 1, 5, 1),
                 IsHitTestVisible = false
             };

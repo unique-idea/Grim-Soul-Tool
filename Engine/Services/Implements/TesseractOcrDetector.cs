@@ -31,6 +31,7 @@ namespace Engine.Services.Implements
                 Path.Combine(baseDir, "tessdata"),
                 Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "Engine", "tessdata")),
                 Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "Engine", "tessdata")),
+                @"E:\Grim-Soul-Tool\Engine\tessdata",
                 @"E:\GrimSoulTool\Engine\tessdata"
             };
 
@@ -259,8 +260,24 @@ namespace Engine.Services.Implements
                     byte[] pngBytes = ms.ToArray();
 
                     using var pix = Pix.LoadFromMemory(pngBytes);
-                    using var page = _engine!.Process(pix);
-                    return (page.GetText() ?? string.Empty).Trim();
+                    using (var page = _engine!.Process(pix))
+                    {
+                        string txt = (page.GetText() ?? string.Empty).Trim();
+                        if (!string.IsNullOrEmpty(txt))
+                            return txt;
+                    }
+
+                    using (var pageLine = _engine!.Process(pix, PageSegMode.SingleLine))
+                    {
+                        string txtLine = (pageLine.GetText() ?? string.Empty).Trim();
+                        if (!string.IsNullOrEmpty(txtLine))
+                            return txtLine;
+                    }
+
+                    using (var pageWord = _engine!.Process(pix, PageSegMode.SingleWord))
+                    {
+                        return (pageWord.GetText() ?? string.Empty).Trim();
+                    }
                 }
                 catch (Exception ex)
                 {

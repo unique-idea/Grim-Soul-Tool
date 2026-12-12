@@ -269,9 +269,16 @@ namespace Engine.Services.Implements
 
                 Item? bestItem = null;
                 double maxMatchedScore = 0.0;
+                Item? unknownItem = null;
 
                 foreach (var item in candidateItems)
                 {
+                    if (item.Name == ItemName.Unknown)
+                    {
+                        unknownItem = item;
+                        continue;
+                    }
+
                     double currentMatchedScore = CalculateSlotScore(slotPixels, item);
 
                     if (currentMatchedScore <= 0)
@@ -291,6 +298,16 @@ namespace Engine.Services.Implements
                     result.HasItem = true;
                     result.Item = bestItem;
                     Debug.WriteLine($"[Slot ({row + 1}x{col + 1})] Selected: {bestItem.DisplayName} | Score: {maxMatchedScore:F1}");
+                }
+                else if (unknownItem != null)
+                {
+                    double unknownScore = CalculateSlotScore(slotPixels, unknownItem);
+                    if (unknownScore >= 500.0)
+                    {
+                        result.HasItem = true;
+                        result.Item = unknownItem;
+                        Debug.WriteLine($"[Slot ({row + 1}x{col + 1})] Selected: {unknownItem.DisplayName} (Fallback) | Score: {unknownScore:F1}");
+                    }
                 }
             }
             else

@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Windows.Media;
 using Engine.Enums;
 
@@ -47,6 +47,7 @@ namespace UI.Models
             ItemType.Weapon => "Weapon",
             ItemType.Armor => "Armor",
             ItemType.Tool => "Tool",
+            ItemType.Unknown => "Unknown",
             _ => "Other"
         };
 

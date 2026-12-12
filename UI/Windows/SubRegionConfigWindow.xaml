@@ -5,7 +5,7 @@
         AllowsTransparency="True"
         Topmost="True"
         ShowInTaskbar="False"
-        Width="340"
+        Width="375"
         SizeToContent="Height"
         Title="Sub-Regions Config">
 
@@ -167,9 +167,11 @@
                 </StackPanel>
             </Border>
 
-            <!-- ── Region Picker Tabs (R1 to R6) ─────────────── -->
+            <!-- ── Region Picker Tabs (R1 to R7) ─────────────── -->
             <Grid Margin="0,10,0,10">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="2"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="2"/>
                     <ColumnDefinition Width="*"/>
@@ -222,6 +224,13 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <Ellipse Width="6" Height="6" Fill="#00E676" Margin="0,0,2,0"/>
                         <TextBlock Text="Chest" FontSize="9"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="BtnTabR7" Grid.Column="12" Style="{StaticResource TabButton}" Click="BtnTabR7_Click" ToolTip="Scan Text">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="#B388FF" Margin="0,0,2,0"/>
+                        <TextBlock Text="Text" FontSize="9"/>
                     </StackPanel>
                 </Button>
             </Grid>
@@ -822,6 +831,17 @@
                             <TextBlock Text="Chest" FontSize="10" Foreground="#DDFFFFFF"/>
                         </StackPanel>
                         <TextBlock x:Name="TxtOverviewR6" Text="👁 · ⊞ · 🔓" FontSize="10" Foreground="#99FFFFFF" HorizontalAlignment="Right"/>
+                    </Grid>
+                </Border>
+
+                <!-- R7 Scan Text -->
+                <Border x:Name="RowOverviewR7" CornerRadius="6" Background="#0FFFFFFF" Padding="6,3" Margin="0,1" Cursor="Hand" MouseLeftButtonDown="BtnTabR7_Click">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="6" Height="6" Fill="#B388FF" Margin="0,0,6,0"/>
+                            <TextBlock Text="Scan Text" FontSize="10" Foreground="#DDFFFFFF"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtOverviewR7" Text="👁 · 🔓" FontSize="10" Foreground="#99FFFFFF" HorizontalAlignment="Right"/>
                     </Grid>
                 </Border>
             </StackPanel>

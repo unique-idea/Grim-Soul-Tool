@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -219,6 +219,13 @@ namespace UI.Services
                                 r.Columns = 5;
                                 r.HasGridSettings = false;
                                 r.HasInterval = false;
+                            }
+                            else if (r.Id == 7)
+                            {
+                                r.Rows = 1;
+                                r.Columns = 1;
+                                r.HasGrid = false;
+                                r.HasGridSettings = false;
                             }
                             else
                             {

@@ -30,6 +30,7 @@ namespace UI.Windows
         private static readonly Color ColorR4 = Color.FromRgb(255, 215, 0);        // Gold (Equipment)
         private static readonly Color ColorR5 = Color.FromRgb(255, 23, 68);         // Red (Enemy Bar)
         private static readonly Color ColorR6 = Color.FromRgb(0, 230, 118);        // Emerald Green (Chest)
+        private static readonly Color ColorR7 = Color.FromRgb(179, 136, 255);      // Violet (Scan Text)
 
         private static readonly SolidColorBrush BrushInactiveBg = new(Color.FromArgb(22, 255, 255, 255));
         private static readonly SolidColorBrush BrushInactiveFg = new(Color.FromRgb(160, 160, 160));
@@ -97,6 +98,7 @@ namespace UI.Windows
             ResetTabStyle(BtnTabR4);
             ResetTabStyle(BtnTabR5);
             ResetTabStyle(BtnTabR6);
+            ResetTabStyle(BtnTabR7);
 
             // Hide all textboxes
             TxtLogAll.Visibility = Visibility.Collapsed;
@@ -106,6 +108,7 @@ namespace UI.Windows
             TxtLogR4.Visibility = Visibility.Collapsed;
             TxtLogR5.Visibility = Visibility.Collapsed;
             TxtLogR6.Visibility = Visibility.Collapsed;
+            TxtLogR7.Visibility = Visibility.Collapsed;
 
             // Highlight selected tab & show its textbox
             switch (tabIndex)
@@ -144,6 +147,11 @@ namespace UI.Windows
                     HighlightTab(BtnTabR6, ColorR6);
                     TxtLogR6.Visibility = Visibility.Visible;
                     TxtStatus.Text = "Stream: Chest";
+                    break;
+                case 7:
+                    HighlightTab(BtnTabR7, ColorR7);
+                    TxtLogR7.Visibility = Visibility.Visible;
+                    TxtStatus.Text = "Stream: Scan Text";
                     break;
             }
         }
@@ -189,6 +197,7 @@ namespace UI.Windows
                 4 => "[Equipment]",
                 5 => "[Enemy]",
                 6 => "[Chest]",
+                7 => "[Text]",
                 _ => "[MR]"
             };
             string allEntry = $"[{timestamp}] {tag} {message}" + Environment.NewLine;
@@ -202,6 +211,7 @@ namespace UI.Windows
                 4 => TxtLogR4,
                 5 => TxtLogR5,
                 6 => TxtLogR6,
+                7 => TxtLogR7,
                 _ => null
             };
 
@@ -251,6 +261,7 @@ namespace UI.Windows
                 4 => TxtLogR4,
                 5 => TxtLogR5,
                 6 => TxtLogR6,
+                7 => TxtLogR7,
                 _ => TxtLogAll
             };
         }

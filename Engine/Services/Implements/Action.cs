@@ -1,4 +1,4 @@
-﻿using Engine.Enums;
+using Engine.Enums;
 using Engine.Models;
 using Engine.Services.Interfaces;
 using System;
@@ -40,6 +40,7 @@ namespace Engine.Services.Implements
         private const byte VK_O = 0x4F; // Phim O (Confirm Yes)
         private const byte VK_Y = 0x59; // Phim Y (Confirm Yes)
         private const byte VK_1 = 0x31;
+        private const byte VK_W = 0x57; // Phím W (Travel / Move)
 
         private int KeyPressDuration = 300;
 
@@ -183,6 +184,31 @@ namespace Engine.Services.Implements
             Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Double-clicked at ({x}, {y}).");
         }
 
+        public void Drag(int startX, int startY, int endX, int endY, int durationMs = 300)
+        {
+            SetCursorPos(startX, startY);
+            Thread.Sleep(40);
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+            Thread.Sleep(60);
+
+            int steps = Math.Clamp(durationMs / 16, 10, 30);
+            int stepDelay = Math.Max(8, durationMs / steps);
+
+            for (int i = 1; i <= steps; i++)
+            {
+                double t = (double)i / steps;
+                int cx = (int)Math.Round(startX + (endX - startX) * t);
+                int cy = (int)Math.Round(startY + (endY - startY) * t);
+                SetCursorPos(cx, cy);
+                Thread.Sleep(stepDelay);
+            }
+
+            // Hold briefly at end point to stop emulator map inertia before releasing
+            Thread.Sleep(80);
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Dragged from ({startX}, {startY}) to ({endX}, {endY}) in {durationMs}ms.");
+        }
+
         public void PressR()
         {
             byte scan = (byte)MapVirtualKey(VK_R, 0);
@@ -202,6 +228,33 @@ namespace Engine.Services.Implements
         }
 
         public void PressY() => PressO();
+
+        public void Press1()
+        {
+            byte scan = (byte)MapVirtualKey(VK_1, 0);
+            keybd_event(VK_1, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_1, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 1 (Travel / Move).");
+        }
+
+        public void PressW()
+        {
+            byte scan = (byte)MapVirtualKey(VK_W, 0);
+            keybd_event(VK_W, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_W, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed W (Travel / Move).");
+        }
+
+        public void PressA()
+        {
+            byte scan = (byte)MapVirtualKey(VK_A, 0);
+            keybd_event(VK_A, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_A, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed A (Fast Travel / Run).");
+        }
 
         public void AutoFarm()
         {

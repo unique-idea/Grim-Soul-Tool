@@ -5,7 +5,7 @@
         AllowsTransparency="True"
         Topmost="True"
         ShowInTaskbar="False"
-        Width="580"
+        Width="630"
         Height="360"
         Title="Terminal Logs">
 
@@ -175,7 +175,7 @@
                 </StackPanel>
             </Grid>
 
-            <!-- ── Pipeline Tab Bar (6 Tabs + All) ───────────── -->
+            <!-- ── Pipeline Tab Bar (7 Tabs + All) ───────────── -->
             <Border Grid.Row="1" Background="#10FFFFFF" CornerRadius="8" Padding="4,4" Margin="0,0,0,8">
                 <DockPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
@@ -186,6 +186,7 @@
                         <Button x:Name="BtnTabR4" Style="{StaticResource TabBtn}" Content="Equipment" Click="BtnTab_Click" Tag="4"/>
                         <Button x:Name="BtnTabR5" Style="{StaticResource TabBtn}" Content="Enemy" Click="BtnTab_Click" Tag="5"/>
                         <Button x:Name="BtnTabR6" Style="{StaticResource TabBtn}" Content="Chest" Click="BtnTab_Click" Tag="6"/>
+                        <Button x:Name="BtnTabR7" Style="{StaticResource TabBtn}" Content="Text" Click="BtnTab_Click" Tag="7"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -205,6 +206,7 @@
                     <TextBox x:Name="TxtLogR4" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                     <TextBox x:Name="TxtLogR5" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                     <TextBox x:Name="TxtLogR6" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
+                    <TextBox x:Name="TxtLogR7" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                 </Grid>
             </Border>
 

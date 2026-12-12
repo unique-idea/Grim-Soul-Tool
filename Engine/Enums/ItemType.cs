@@ -12,5 +12,8 @@ namespace Engine.Enums
         Consumable,
         Resource,
         Special,
+        Unknown
+
     }
 }
+ 

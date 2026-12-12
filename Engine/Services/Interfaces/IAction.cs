@@ -1,4 +1,4 @@
-﻿using Engine.Enums;
+using Engine.Enums;
 using Engine.Models;
 using System;
 using System.Collections.Generic;
@@ -38,9 +38,13 @@ namespace Engine.Services.Interfaces
         void CloseChest();
         void ClickAt(int x, int y);
         void DoubleClickAt(int x, int y);
+        void Drag(int startX, int startY, int endX, int endY, int durationMs = 300);
         void PressR();
         void PressO();
         void PressY();
+        void Press1();
+        void PressW();
+        void PressA();
 
         /// <summary>
         /// Bật chế độ tự động farm / nhặt tài nguyên bằng phím A (Auto Farm).

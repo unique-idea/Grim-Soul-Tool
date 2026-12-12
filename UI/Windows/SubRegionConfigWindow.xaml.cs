@@ -121,6 +121,7 @@ namespace UI.Windows
         private void BtnTabR5_Click(object sender, RoutedEventArgs e) => SelectRegion(5);
 
         private void BtnTabR6_Click(object sender, RoutedEventArgs e) => SelectRegion(6);
+        private void BtnTabR7_Click(object sender, RoutedEventArgs e) => SelectRegion(7);
 
 
 
@@ -167,6 +168,9 @@ namespace UI.Windows
             BtnTabR6.Background = id == 6 ? new SolidColorBrush(Color.FromArgb(70, 0, 230, 118)) : BrushNormalTabBg;
 
             BtnTabR6.BorderBrush = id == 6 ? new SolidColorBrush(Color.FromRgb(0, 230, 118)) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+
+            BtnTabR7.Background = id == 7 ? new SolidColorBrush(Color.FromArgb(70, 179, 136, 255)) : BrushNormalTabBg;
+            BtnTabR7.BorderBrush = id == 7 ? new SolidColorBrush(Color.FromRgb(179, 136, 255)) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
 
 
 
@@ -541,6 +545,12 @@ namespace UI.Windows
                 else if (region.Id == 5)
 
                     TxtFixedNotice.Text = "Enemy Bar · Pinned to Top-Center (No grid)";
+                else if (region.Id == 3)
+                    TxtFixedNotice.Text = "Inventory · Fixed 5 Rows × 5 Columns";
+                else if (region.Id == 6)
+                    TxtFixedNotice.Text = "Chest · Fixed 5 Rows × 5 Columns";
+                else if (region.Id == 7)
+                    TxtFixedNotice.Text = "Scan Text · Single OCR Rectangle (No grid)";
 
             }
 
@@ -637,6 +647,7 @@ namespace UI.Windows
                 else if (r.Id == 5) TxtOverviewR5.Text = status;
 
                 else if (r.Id == 6) TxtOverviewR6.Text = status;
+                else if (r.Id == 7) TxtOverviewR7.Text = status;
 
             }
 
@@ -1653,6 +1664,14 @@ namespace UI.Windows
                 region.X = Math.Max(0, (_overlay.ActualWidth - region.Width) / 2);
 
                 region.Y = 8;
+            }
+            else if (region.Id == 6)
+            {
+                region.Width = 175; region.Height = 175; region.Rows = 5; region.Columns = 5;
+            }
+            else if (region.Id == 7)
+            {
+                region.Width = 220; region.Height = 48; region.Rows = 1; region.Columns = 1;
 
             }
 

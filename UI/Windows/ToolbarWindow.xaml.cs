@@ -1,4 +1,5 @@
-﻿using Engine.Characters;
+using Engine.Characters;
+using Engine.Helpers;
 using Engine.Enums;
 using Engine.Models;
 using Engine.References.Models;
@@ -61,6 +62,16 @@ namespace UI.Windows
         private readonly IEnemyScanner _enemyScanner;
         private readonly IChestScanner _chestScanner;
         private readonly SemaphoreSlim _chestLock = new(1, 1);
+        private readonly ITextScanner _textScanner;
+        private readonly IGlobalMapScanner _globalMapScanner;
+        private DateTime _lastStrongholdMoveUtc = DateTime.MinValue;
+        private DateTime _lastTextScanUtc = DateTime.MinValue;
+        private readonly SemaphoreSlim _textScanLock = new(1, 1);
+
+        /// <summary>
+        /// Most recent text recognized from Region 7 (Scan Text).
+        /// </summary>
+        public string LastScannedText { get; private set; } = string.Empty;
 
         /// <summary>
         /// Temporary test mode: When true, only Chest (R6) pipeline scans periodically (every 1s),
@@ -125,6 +136,8 @@ namespace UI.Windows
             IMiniMapScanner? miniMapScanner = null,
             IEnemyScanner? enemyScanner = null,
             IChestScanner? chestScanner = null,
+            ITextScanner? textScanner = null,
+            IGlobalMapScanner? globalMapScanner = null,
             IAction? action = null)
         {
             InitializeComponent();
@@ -137,6 +150,8 @@ namespace UI.Windows
             _miniMapScanner = miniMapScanner ?? new MiniMapScanner();
             _enemyScanner = enemyScanner ?? new EnemyScanner();
             _chestScanner = chestScanner ?? new ChestScanner();
+            _textScanner = textScanner ?? new TextScanner();
+            _globalMapScanner = globalMapScanner ?? new GlobalMapScanner(_textScanner);
             _action = action ?? new Engine.Services.Implements.Action();
 
             // ─── Set Z-Order: Toolbar is stacked above Overlay ───────────────────
@@ -247,10 +262,10 @@ namespace UI.Windows
         {
             foreach (var region in _overlay.SubRegions)
             {
-                bool hasInterval = region.HasInterval || (IsTestMode && region.Id == 6);
+                bool hasInterval = region.HasInterval;
                 if (!hasInterval) continue;
                 int rId = region.Id;
-                int intervalMs = (IsTestMode && rId == 6) ? 1000 : Math.Max(50, region.ScanIntervalMs);
+                int intervalMs = (rId == 7) ? 2000 : Math.Max(50, region.ScanIntervalMs);
                 var timer = new DispatcherTimer
                 {
                     Interval = TimeSpan.FromMilliseconds(intervalMs)
@@ -266,7 +281,7 @@ namespace UI.Windows
                 {
                     if (_subRegionTimers.TryGetValue(region.Id, out var timer))
                     {
-                        TimeSpan newInterval = TimeSpan.FromMilliseconds(Math.Max(50, region.ScanIntervalMs));
+                        TimeSpan newInterval = TimeSpan.FromMilliseconds(region.Id == 7 ? Math.Max(2000, region.ScanIntervalMs) : Math.Max(50, region.ScanIntervalMs));
                         if (timer.Interval != newInterval)
                         {
                             timer.Interval = newInterval;
@@ -596,13 +611,15 @@ namespace UI.Windows
             // Immediately run an initial scan pass
             if (IsTestMode)
             {
-                _terminalLog.SelectTab(6);
-                _ = ExecuteSubRegionPipelineAsync(6);
+                _terminalLog.SelectTab(7);
+                // R6 (Chest) is trigger-only (no automatic timer or start scan)
+                _ = ExecuteSubRegionPipelineAsync(7);
             }
             else
             {
                 _ = ExecuteScanPipelineAsync();
                 _ = ExecuteSubRegionPipelineAsync(1); // R1: Healthbar pipeline
+                _ = ExecuteSubRegionPipelineAsync(7); // R7: Scan Text pipeline
             }
         }
 
@@ -653,10 +670,12 @@ namespace UI.Windows
 
             base.OnClosed(e);
             StopAllTimers();
-            _overlay.Close();
-            _subRegionConfig.Close();
-            _itemList.Close();
-            _terminalLog.Close();
+            // WPF tu dong quan ly va dong cac owned windows (_subRegionConfig, _itemList, _terminalLog).
+            // Khong goi .Close() thu cong khi window dang closing de tranh InvalidOperationException.
+            if (Application.Current != null && !Application.Current.Dispatcher.HasShutdownStarted)
+            {
+                Application.Current.Shutdown();
+            }
         }
 
         private void StopAllTimers()
@@ -687,6 +706,11 @@ namespace UI.Windows
 
             if (IsTestMode)
             {
+                if (regionId == 7)
+                {
+                    await ExecuteFarmCyclePipelineAsync(region);
+                    return;
+                }
                 if (regionId == 6)
                 {
                     await ExecuteChestPipelineAsync(region);
@@ -710,6 +734,9 @@ namespace UI.Windows
                     break;
                 case 5:
                     await ExecuteEnemyBarPipelineAsync(region);
+                    break;
+                case 7:
+                    await ExecuteFarmCyclePipelineAsync(region);
                     break;
                 case 6:
                     await ExecuteChestPipelineAsync(region);
@@ -899,6 +926,158 @@ namespace UI.Windows
             // Dedicated inventory items scanning logic
         }
 
+        // ─── R7: Scan Text Pipeline (OCR) ─────────────────────────────────
+        private async Task ExecuteTextScanPipelineAsync(SubRegion region)
+        {
+            if (!await _textScanLock.WaitAsync(0))
+                return;
+
+            if ((DateTime.UtcNow - _lastTextScanUtc).TotalMilliseconds < 1950)
+            {
+                _textScanLock.Release();
+                return;
+            }
+            _lastTextScanUtc = DateTime.UtcNow;
+
+            try
+            {
+                Rect bounds = _overlay.GetSubRegionScreenBounds(7);
+                if (bounds.IsEmpty || bounds.Width <= 4 || bounds.Height <= 4)
+                    return;
+
+                int x = (int)Math.Round(bounds.X);
+                int y = (int)Math.Round(bounds.Y);
+                int w = (int)Math.Round(bounds.Width);
+                int h = (int)Math.Round(bounds.Height);
+
+                string text = await _textScanner.ScanTextFromScreenAsync(x, y, w, h);
+                LastScannedText = text;
+
+                string display = string.IsNullOrWhiteSpace(text) ? "(empty)" : $"\"{text}\"";
+                _terminalLog.Log(7, $"text: {display}");
+                Debug.WriteLine($"[R7 Scan Text Pipeline]: {display}");
+
+                if (IsStrongholdText(text, out double strongholdSim))
+
+
+                {
+                    if ((DateTime.UtcNow - _lastStrongholdMoveUtc).TotalSeconds < 5.0)
+                        return;
+
+                    Rect mrBounds = _overlay.GetScreenBounds();
+                    if (mrBounds.IsEmpty || mrBounds.Width <= 40 || mrBounds.Height <= 40)
+                        return;
+
+                    int mrX = (int)Math.Round(mrBounds.X);
+                    int mrY = (int)Math.Round(mrBounds.Y);
+                    int mrW = (int)Math.Round(mrBounds.Width);
+                    int mrH = (int)Math.Round(mrBounds.Height);
+
+                    var skull1List = await Task.Run(() =>
+                        _globalMapScanner.FindSkull1LocationsFromScreen(mrX, mrY, mrW, mrH));
+
+                    if (skull1List.Any() && _isScanning)
+                    {
+                        var target = skull1List[0];
+                        _lastStrongholdMoveUtc = DateTime.UtcNow;
+
+                        _terminalLog.Log(7,
+                            $"Stronghold detected ({strongholdSim:P0}) -> found {skull1List.Count} Skull-1, best at ({target.ScreenX}, {target.ScreenY}) [conf: {target.Confidence:P0}] -> clicking Skull-1");
+
+                        await Task.Run(() => _action.ClickAt(target.ScreenX, target.ScreenY));
+                        await DelayWhileScanningAsync(1200);
+
+                        if (_isScanning)
+                        {
+                            const int maxPressWRetries = 8;
+                            bool arrivedPineThicket = false;
+
+                            for (int attempt = 1; attempt <= maxPressWRetries && _isScanning; attempt++)
+                            {
+                                _terminalLog.Log(7, $"travel: pressing [W] (attempt {attempt}/{maxPressWRetries})");
+                                await Task.Run(() => _action.PressW());
+    
+
+                                await DelayWhileScanningAsync(2000);
+                                if (!_isScanning) break;
+
+                                string verifyText = await _textScanner.ScanTextFromScreenAsync(x, y, w, h);
+                                LastScannedText = verifyText;
+                                _lastTextScanUtc = DateTime.UtcNow;
+
+                                string verifyDisplay = string.IsNullOrWhiteSpace(verifyText) ? "(empty)" : $"\"{verifyText}\"";
+                                _terminalLog.Log(7, $"verify after [W]: {verifyDisplay}");
+
+                                if (IsPineThicketText(verifyText, out double pineSim))
+                                {
+                                    arrivedPineThicket = true;
+                                    _terminalLog.Log(7, $"travel confirmed: detected {verifyDisplay} ({pineSim:P0} ~ \"Pine Thicket\")!");
+                                    break;
+                                }
+
+                                if (attempt < maxPressWRetries)
+                                {
+                                    _terminalLog.Log(7, $"not Pine Thicket ({verifyDisplay}) -> pressing [W] again...");
+                                }
+                            }
+
+                            _lastStrongholdMoveUtc = DateTime.UtcNow;
+                            if (!arrivedPineThicket && _isScanning)
+                            {
+                                _terminalLog.Log(7, "travel: max [W] retries reached without detecting Pine Thicket.");
+                            }
+
+                        }
+                    }
+                    else
+                    {
+                        _terminalLog.Log(7, "Stronghold detected -> no Skull-1 location found in Main Region.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Text Scan Pipeline Error]: {ex.Message}");
+            }
+            finally
+            {
+                _textScanLock.Release();
+            }
+        }
+
+        private async Task DelayWhileScanningAsync(int totalMs)
+        {
+            int elapsed = 0;
+            while (elapsed < totalMs && _isScanning)
+            {
+                int step = Math.Min(200, totalMs - elapsed);
+                await Task.Delay(step);
+                elapsed += step;
+            }
+        }
+
+        private static bool IsStrongholdText(string? text, out double similarity, double minSimilarity = 0.70)
+        {
+            return TextMatcher.IsSimilarToAny(text, new[] { "Your Stronghold", "Stronghold" }, out similarity, minSimilarity);
+        }
+
+        private static bool IsPineThicketText(string? text, out double similarity, double minSimilarity = 0.70)
+        {
+            similarity = TextMatcher.CalculateSimilarity(text, "Pine Thicket");
+            return similarity >= minSimilarity;
+        }
+
+        private static bool IsPineThicketText(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            return text.Contains("Pine Thicket", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Pine Thicked", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Thicket", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("Thicked", StringComparison.OrdinalIgnoreCase);
+        }
+
         // ─── R4: Equipment Pipeline ───────────────────────────────────────
         private void ExecuteEquipmentPipeline(SubRegion region)
         {
@@ -956,7 +1135,7 @@ namespace UI.Windows
                     return true;
                 }
 
-                var found = slots.Where(s => s.HasItem && s.Item != null && s.Item.Name != ItemName.Unknown).ToList();
+                var found = slots.Where(s => s.HasItem && s.Item != null).ToList();
                 if (!found.Any())
                 {
                     if (pass == 1)
