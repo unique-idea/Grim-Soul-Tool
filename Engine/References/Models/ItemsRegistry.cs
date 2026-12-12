@@ -1529,6 +1529,41 @@ namespace Engine.References.Models
                 },
                 new Item
                 {
+                    Name = ItemName.FarmingTools,
+                    Type = ItemType.Tool,
+                    DisplayName = "Farming Tools",
+                    Colors = new List<Color>
+                    {
+                        ColorTranslator.FromHtml("#787880"),
+                        ColorTranslator.FromHtml("#606068"),
+                        ColorTranslator.FromHtml("#707078"),
+                        ColorTranslator.FromHtml("#886850"),
+                        ColorTranslator.FromHtml("#6E4E38"),
+                        ColorTranslator.FromHtml("#A8ABB8")
+                    },
+                    // Đặc trưng của Dụng cụ farm (Rìu chặt cây Hatchet / Cuốc chim Pickaxe ở 2 ô đầu Inventory):
+                    // Cán gỗ nâu chéo mảnh vừa (wood: 100..480 px, loại trừ vật phẩm nâu dày như Lock >= 800 px)
+                    // kết hợp đầu lưỡi kim loại ánh xám bạc lạnh (coolSteel >= 55 px, brightSteel >= 35 px).
+                    CustomEvaluator = pixels =>
+                    {
+                        if (pixels.Count < 100) return 0.0;
+
+                        int wood = pixels.Count(p => p.R >= 80 && p.R <= 175 && p.G >= 45 && p.G <= 115 && p.B >= 25 && p.B <= 85 && (p.R - p.G >= 22) && (p.G - p.B >= 12));
+                        if (wood < 100 || wood > 480) return 0.0;
+
+                        int coolSteel = pixels.Count(p => p.R >= 95 && p.R <= 215 && p.G >= 95 && p.G <= 215 && p.B >= 102 && p.B <= 230 && Math.Abs(p.R - p.G) <= 10 && (p.B - p.R >= 5) && (p.B - p.G >= 5));
+                        int brightSteel = pixels.Count(p => p.R >= 135 && p.G >= 135 && p.B >= 142 && Math.Abs(p.R - p.G) <= 10 && (p.B - p.R >= 4));
+
+                        if (coolSteel >= 55 && brightSteel >= 35)
+                        {
+                            return 15000.0 + (coolSteel * 4.0) + (wood * 2.0);
+                        }
+
+                        return 0.0;
+                    }
+                },
+                new Item
+                {
                     Name = ItemName.Unknown,
                     Type = ItemType.Unknown,
                     DisplayName = "Unknown",

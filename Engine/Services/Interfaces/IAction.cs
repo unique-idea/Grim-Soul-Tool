@@ -34,6 +34,7 @@ namespace Engine.Services.Interfaces
         void ChangeWeapon();
         void Crouch();
         void PressC(bool ignoreBlock = false);
+        void PressP(bool ignoreBlock = false);
         void PressX();
         void CloseChest();
         void ClickAt(int x, int y);
@@ -43,6 +44,9 @@ namespace Engine.Services.Interfaces
         void PressO();
         void PressY();
         void Press1();
+        void Press7();
+        void Press8();
+        void Press9();
         void PressW();
         void PressA();
 

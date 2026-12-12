@@ -40,6 +40,9 @@ namespace Engine.Services.Implements
         private const byte VK_O = 0x4F; // Phim O (Confirm Yes)
         private const byte VK_Y = 0x59; // Phim Y (Confirm Yes)
         private const byte VK_1 = 0x31;
+        private const byte VK_7 = 0x67; // Phím Numpad 7 (Craft Tool 1x1)
+        private const byte VK_8 = 0x68; // Phím Numpad 8 (Craft Tool 1x2)
+        private const byte VK_9 = 0x69; // Phím Numpad 9 (Open Crafting)
         private const byte VK_W = 0x57; // Phím W (Travel / Move)
 
         private int KeyPressDuration = 300;
@@ -236,6 +239,48 @@ namespace Engine.Services.Implements
             Thread.Sleep(150);
             keybd_event(VK_1, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
             Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 1 (Travel / Move).");
+        }
+
+        public void PressP(bool ignoreBlock = false)
+        {
+            if (BlockAutoFarm && !ignoreBlock)
+            {
+                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Key P blocked.");
+                return;
+            }
+
+            byte scan = (byte)MapVirtualKey(VK_P, 0);
+            keybd_event(VK_P, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_P, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed P.");
+        }
+
+        public void Press7()
+        {
+            byte scan = (byte)MapVirtualKey(VK_7, 0);
+            keybd_event(VK_7, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_7, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 7 (Select Tool 2).");
+        }
+
+        public void Press8()
+        {
+            byte scan = (byte)MapVirtualKey(VK_8, 0);
+            keybd_event(VK_8, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_8, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 8 (Select Tool 1).");
+        }
+
+        public void Press9()
+        {
+            byte scan = (byte)MapVirtualKey(VK_9, 0);
+            keybd_event(VK_9, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_9, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 9 (Open Craft Menu).");
         }
 
         public void PressW()

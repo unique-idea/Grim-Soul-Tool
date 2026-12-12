@@ -79,6 +79,9 @@ namespace UI.Windows
         /// Set to false to restore normal full automation.
         /// </summary>
         public bool IsTestMode { get; set; } = true;
+        public bool IsInventoryTestLoop { get; set; } = false;
+
+
 
         /// <summary>
         /// Player main character state tracked by scanning pipelines.
@@ -262,10 +265,10 @@ namespace UI.Windows
         {
             foreach (var region in _overlay.SubRegions)
             {
-                bool hasInterval = region.HasInterval;
+                bool hasInterval = region.HasInterval || (region.Id == 3 && IsInventoryTestLoop);
                 if (!hasInterval) continue;
                 int rId = region.Id;
-                int intervalMs = (rId == 7) ? 2000 : Math.Max(50, region.ScanIntervalMs);
+                int intervalMs = (rId == 7 || rId == 3) ? 2000 : Math.Max(50, region.ScanIntervalMs);
                 var timer = new DispatcherTimer
                 {
                     Interval = TimeSpan.FromMilliseconds(intervalMs)
@@ -611,9 +614,9 @@ namespace UI.Windows
             // Immediately run an initial scan pass
             if (IsTestMode)
             {
-                _terminalLog.SelectTab(7);
+                _terminalLog.SelectTab(IsInventoryTestLoop ? 3 : 7);
                 // R6 (Chest) is trigger-only (no automatic timer or start scan)
-                _ = ExecuteSubRegionPipelineAsync(7);
+                _ = ExecuteSubRegionPipelineAsync(IsInventoryTestLoop ? 3 : 7);
             }
             else
             {
@@ -706,6 +709,7 @@ namespace UI.Windows
 
             if (IsTestMode)
             {
+                if (IsInventoryTestLoop) { if (regionId == 3) { await ExecuteInventoryPipelineAsync(region); } return; }
                 if (regionId == 7)
                 {
                     await ExecuteFarmCyclePipelineAsync(region);
@@ -727,7 +731,7 @@ namespace UI.Windows
                     await ExecuteMiniMapPipelineAsync(region);
                     break;
                 case 3:
-                    ExecuteInventoryPipeline(region);
+                    await ExecuteInventoryPipelineAsync(region);
                     break;
                 case 4:
                     ExecuteEquipmentPipeline(region);
@@ -921,7 +925,7 @@ namespace UI.Windows
             }
         }
 
-        private void ExecuteInventoryPipeline(SubRegion region)
+        private void ExecuteInventoryPipelineUnused(SubRegion region)
         {
             // Dedicated inventory items scanning logic
         }

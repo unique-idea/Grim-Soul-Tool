@@ -17,8 +17,18 @@ namespace Engine.Services.Interfaces
         List<ChestSlotResult> ScanChestSlots(int chestX, int chestY, int chestW, int chestH, IEnumerable<Item>? candidateItems = null);
 
         /// <summary>
+        /// Checks whether the chest/loot/inventory grid is open from an already captured bitmap.
+        /// </summary>
+        bool CheckIsChestOpenFromBitmap(Bitmap bmp);
+
+        /// <summary>
         /// Scans a provided bitmap containing a 5x5 chest/loot grid.
         /// </summary>
         List<ChestSlotResult> ScanChestSlotsFromBitmap(Bitmap bitmap, int rows = 5, int cols = 5, IEnumerable<Item>? candidateItems = null);
+
+        /// <summary>
+        /// Scans a single cropped slot bitmap (row, col) using ItemsRegistry color rules.
+        /// </summary>
+        ChestSlotResult ScanSingleSlotFromBitmap(Bitmap slotBitmap, int row, int col, IEnumerable<Item>? candidateItems = null);
     }
 }

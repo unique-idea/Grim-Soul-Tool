@@ -206,6 +206,42 @@ namespace Engine.Services.Implements
             return results;
         }
 
+        public ChestSlotResult ScanSingleSlotFromBitmap(Bitmap slotBitmap, int row, int col, IEnumerable<Item>? candidateItems = null)
+        {
+            if (slotBitmap == null || slotBitmap.Width <= 4 || slotBitmap.Height <= 4)
+                return new ChestSlotResult { Row = row, Col = col, HasItem = false, Item = null, Quantity = 0 };
+
+            var itemsList = (candidateItems != null && candidateItems.Any())
+                ? candidateItems.ToList()
+                : ItemsRegistry.GetDefaultItems();
+
+            var slotResult = AnalyzeSingleSlot(slotBitmap, row, col, itemsList);
+            if (slotResult.HasItem)
+            {
+                slotResult.Quantity = TryReadQuantity(slotBitmap);
+            }
+            return slotResult;
+        }
+
+        private static void LogTop15SlotColors(List<Color> slotPixels, int row, int col)
+        {
+            // 1. LẤY RA TOP 15 MÀU XUẤT HIỆN NHIỀU NHẤT TRONG SLOT
+            var slotTopColorsWithCount = slotPixels
+                .GroupBy(c => c)
+                .OrderByDescending(g => g.Count())
+                .Take(15)
+                .Select(g => new { Color = g.Key, Hex = ColorTranslator.ToHtml(g.Key), Count = g.Count() })
+                .ToList();
+
+            // Log Top 15 Colors (Giữ nguyên 100%)
+            Debug.WriteLine($"--- [Slot ({row + 1}x{col + 1})] TOP 15 COLORS ---");
+            foreach (var colorItem in slotTopColorsWithCount)
+            {
+                Debug.WriteLine($"  - Hex: {colorItem.Hex} | RGB: ({colorItem.Color.R}, {colorItem.Color.G}, {colorItem.Color.B}) | Total: {colorItem.Color.R + colorItem.Color.G + colorItem.Color.B}");
+            }
+            Debug.WriteLine("------------------------------------------");
+        }
+
         private ChestSlotResult AnalyzeSingleSlot(Bitmap slotBmp, int row, int col, List<Item> candidateItems)
         {
             var result = new ChestSlotResult { Row = row, Col = col, HasItem = false, Item = null, Quantity = 0 };
@@ -251,21 +287,8 @@ namespace Engine.Services.Implements
 
             if (slotPixels.Any())
             {
-                // 1. LẤY RA TOP 15 MÀU XUẤT HIỆN NHIỀU NHẤT TRONG SLOT
-                var slotTopColorsWithCount = slotPixels
-                    .GroupBy(c => c)
-                    .OrderByDescending(g => g.Count())
-                    .Take(15)
-                    .Select(g => new { Color = g.Key, Hex = ColorTranslator.ToHtml(g.Key), Count = g.Count() })
-                    .ToList();
-
-                // Log Top 15 Colors (Giữ nguyên 100%)
-                Debug.WriteLine($"--- [Slot ({row + 1}x{col + 1})] TOP 15 COLORS ---");
-                foreach (var colorItem in slotTopColorsWithCount)
-                {
-                    Debug.WriteLine($"  - Hex: {colorItem.Hex} | RGB: ({colorItem.Color.R}, {colorItem.Color.G}, {colorItem.Color.B}) | Total: {colorItem.Color.R + colorItem.Color.G + colorItem.Color.B}");
-                }
-                Debug.WriteLine("------------------------------------------");
+                // Tạm tắt log màu Top 15 để tối ưu tốc độ quét (bỏ comment dòng dưới khi cần lấy bảng màu mới)
+                // LogTop15SlotColors(slotPixels, row, col);
 
                 Item? bestItem = null;
                 double maxMatchedScore = 0.0;
