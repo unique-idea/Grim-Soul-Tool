@@ -187,6 +187,7 @@
                         <Button x:Name="BtnTabR5" Style="{StaticResource TabBtn}" Content="Enemy" Click="BtnTab_Click" Tag="5"/>
                         <Button x:Name="BtnTabR6" Style="{StaticResource TabBtn}" Content="Chest" Click="BtnTab_Click" Tag="6"/>
                         <Button x:Name="BtnTabR7" Style="{StaticResource TabBtn}" Content="Text" Click="BtnTab_Click" Tag="7"/>
+                        <Button x:Name="BtnTabR8" Style="{StaticResource TabBtn}" Content="HP Start" Click="BtnTab_Click" Tag="8"/>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -207,6 +208,7 @@
                     <TextBox x:Name="TxtLogR5" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                     <TextBox x:Name="TxtLogR6" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                     <TextBox x:Name="TxtLogR7" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
+                    <TextBox x:Name="TxtLogR8" Style="{StaticResource TerminalBox}" Visibility="Collapsed"/>
                 </Grid>
             </Border>
 

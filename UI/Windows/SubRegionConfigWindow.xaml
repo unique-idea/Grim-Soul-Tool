@@ -183,6 +183,8 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="2"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="2"/>
+                    <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
                 <Button x:Name="BtnTabR1" Grid.Column="0" Style="{StaticResource TabButton}" Click="BtnTabR1_Click" ToolTip="Healthbar">
@@ -231,6 +233,13 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <Ellipse Width="6" Height="6" Fill="#B388FF" Margin="0,0,2,0"/>
                         <TextBlock Text="Text" FontSize="9"/>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="BtnTabR8" Grid.Column="14" Style="{StaticResource TabButton}" Click="BtnTabR8_Click" ToolTip="HP Start">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="#FF4081" Margin="0,0,2,0"/>
+                        <TextBlock Text="HP2" FontSize="9"/>
                     </StackPanel>
                 </Button>
             </Grid>
@@ -659,6 +668,50 @@
                 </Grid>
             </Border>
 
+            <!-- ── Max Zone Farm Duration Configuration (Only for Mini Map R2) ── -->
+            <Border x:Name="MaxFarmTimeConfigBorder" Background="#12FFFFFF" CornerRadius="10" Padding="10,8" Margin="0,0,0,10" Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="⏱ " FontSize="12" Foreground="#FF9100"/>
+                        <TextBlock Text="Max Farm Time:"
+                                   Foreground="#CCFFFFFF"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="BtnDecMaxFarmTime"
+                                Style="{StaticResource StepButton}"
+                                Content="-"
+                                Width="26" Height="26"
+                                Click="BtnDecMaxFarmTime_Click"/>
+                        <TextBox x:Name="TxtMaxFarmTime"
+                                 Style="{StaticResource NumericInput}"
+                                 Margin="5,0,5,0"
+                                 Width="54" Height="26"
+                                 Text="5"
+                                 LostFocus="TxtMaxFarmTime_LostFocus"
+                                 KeyDown="TxtMaxFarmTime_KeyDown"/>
+                        <Button x:Name="BtnIncMaxFarmTime"
+                                Style="{StaticResource StepButton}"
+                                Content="+"
+                                Width="26" Height="26"
+                                Click="BtnIncMaxFarmTime_Click"/>
+                        <TextBlock Text="min"
+                                   Foreground="#88FFFFFF"
+                                   FontSize="11"
+                                   Margin="5,0,0,0"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <!-- ── Grid Row & Column Configuration (Only for regions with flexible grid) ── -->
             <Border x:Name="GridConfigBorder" Background="#12FFFFFF" CornerRadius="10" Padding="10,8" Margin="0,0,0,10">
                 <StackPanel>
@@ -842,6 +895,17 @@
                             <TextBlock Text="Scan Text" FontSize="10" Foreground="#DDFFFFFF"/>
                         </StackPanel>
                         <TextBlock x:Name="TxtOverviewR7" Text="👁 · 🔓" FontSize="10" Foreground="#99FFFFFF" HorizontalAlignment="Right"/>
+                    </Grid>
+                </Border>
+
+                <!-- R8 HP Start -->
+                <Border x:Name="RowOverviewR8" CornerRadius="6" Background="#0FFFFFFF" Padding="6,3" Margin="0,1" Cursor="Hand" MouseLeftButtonDown="BtnTabR8_Click">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="6" Height="6" Fill="#FF4081" Margin="0,0,6,0"/>
+                            <TextBlock Text="HP Start" FontSize="10" Foreground="#DDFFFFFF"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtOverviewR8" Text="👁 · 🔓" FontSize="10" Foreground="#99FFFFFF" HorizontalAlignment="Right"/>
                     </Grid>
                 </Border>
             </StackPanel>

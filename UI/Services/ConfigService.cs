@@ -96,6 +96,7 @@ namespace UI.Services
                         MaxHealthValue = r.MaxHealthValue,
                         MaxEnergyValue = r.MaxEnergyValue,
                         EnemyThresholdPercent = r.EnemyThresholdPercent,
+                        MaxFarmMinutes = r.MaxFarmMinutes,
                         HealCooldownMs = r.HealCooldownMs,
                         HealThresholdPercent = r.HealThresholdPercent,
                         HealthBarSplitPercent = r.HealthBarSplitPercent,
@@ -220,7 +221,7 @@ namespace UI.Services
                                 r.HasGridSettings = false;
                                 r.HasInterval = false;
                             }
-                            else if (r.Id == 7)
+                            else if (r.Id == 7 || r.Id == 8)
                             {
                                 r.Rows = 1;
                                 r.Columns = 1;
@@ -236,6 +237,7 @@ namespace UI.Services
                             r.MaxHealthValue = subConfig.MaxHealthValue;
                             r.MaxEnergyValue = subConfig.MaxEnergyValue;
                             r.EnemyThresholdPercent = subConfig.EnemyThresholdPercent > 0 ? subConfig.EnemyThresholdPercent : 50;
+                            r.MaxFarmMinutes = subConfig.MaxFarmMinutes > 0 ? subConfig.MaxFarmMinutes : 5;
                             r.HealCooldownMs = subConfig.HealCooldownMs;
                             r.HealThresholdPercent = subConfig.HealThresholdPercent;
                             r.HealthBarSplitPercent = subConfig.HealthBarSplitPercent;

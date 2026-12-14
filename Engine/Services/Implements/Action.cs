@@ -40,10 +40,14 @@ namespace Engine.Services.Implements
         private const byte VK_O = 0x4F; // Phim O (Confirm Yes)
         private const byte VK_Y = 0x59; // Phim Y (Confirm Yes)
         private const byte VK_1 = 0x31;
+        private const byte VK_5 = 0x65; // Phím Numpad 5 (Switch back to secondary weapon)
+        private const byte VK_6 = 0x66; // Phím Numpad 6 (Switch to strong weapon)
         private const byte VK_7 = 0x67; // Phím Numpad 7 (Craft Tool 1x1)
         private const byte VK_8 = 0x68; // Phím Numpad 8 (Craft Tool 1x2)
         private const byte VK_9 = 0x69; // Phím Numpad 9 (Open Crafting)
-        private const byte VK_W = 0x57; // Phím W (Travel / Move)
+        private const byte VK_W = 0x57; // Phím W (Travel / Move Up)
+        private const byte VK_S = 0x53; // Phím S (Move Down)
+        private const byte VK_D = 0x44; // Phím D (Move Right)
 
         private int KeyPressDuration = 300;
 
@@ -53,6 +57,55 @@ namespace Engine.Services.Implements
         private static int _isExecutingHeal = 0; // 0 = Idle, 1 = Pressing Key
         private static int _isExecutingFarm = 0;
         private static int _isHoldingF = 0;
+        private static int _isHoldingMoveKey = 0;
+
+        public readonly record struct ActionLogContext(int PipelineId, string Source);
+        private static readonly AsyncLocal<ActionLogContext?> _logContext = new();
+
+        /// <summary>
+        /// Fires whenever an input action (key press / mouse click / drag) is actually dispatched.
+        /// Parameters: (pipelineId, actionLabel, callerLoopSource).
+        /// </summary>
+        public static event System.Action<int, string, string>? OnActionTriggered;
+
+        /// <summary>
+        /// Attaches a pipeline/loop label to the current async execution flow (flows across awaits and Task.Run).
+        /// </summary>
+        public static IDisposable BeginContext(int pipelineId, string source)
+        {
+            var previous = _logContext.Value;
+            _logContext.Value = new ActionLogContext(pipelineId, source);
+            return new ActionContextScope(previous);
+        }
+
+        private sealed class ActionContextScope : IDisposable
+        {
+            private readonly ActionLogContext? _previous;
+            private bool _disposed;
+            public ActionContextScope(ActionLogContext? previous) => _previous = previous;
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _logContext.Value = _previous;
+            }
+        }
+
+        private static void NotifyAction(string actionLabel)
+        {
+            var ctx = _logContext.Value;
+            int pipelineId = ctx?.PipelineId ?? 0;
+            string source = string.IsNullOrWhiteSpace(ctx?.Source) ? "Unknown" : ctx.Value.Source;
+            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] {actionLabel} - {source}");
+            try
+            {
+                OnActionTriggered?.Invoke(pipelineId, actionLabel, source);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Action Log Callback Error]: {ex.Message}");
+            }
+        }
 
         public bool IsHoldingAttack => Volatile.Read(ref _isHoldingF) == 1;
 
@@ -100,7 +153,7 @@ namespace Engine.Services.Implements
             {
                 byte scan = (byte)MapVirtualKey(VK_F, 0);
                 keybd_event(VK_F, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
-                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Holding F (Attack)...");
+                NotifyAction("Hold F (Attack)");
             }
         }
 
@@ -110,7 +163,7 @@ namespace Engine.Services.Implements
             {
                 byte scan = (byte)MapVirtualKey(VK_F, 0);
                 keybd_event(VK_F, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Released F (Attack stopped).");
+                NotifyAction("Release F (Attack)");
             }
         }
 
@@ -130,7 +183,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_F, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(120);
             keybd_event(VK_F, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed F once (Attack/Loot).");
+            NotifyAction("Press F");
         }
 
         public void Crouch() => PressC();
@@ -149,7 +202,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_C, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(120);
             keybd_event(VK_C, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed C.");
+            NotifyAction("Press C");
         }
 
         public void CloseChest() => PressX();
@@ -160,7 +213,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_X, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(120);
             keybd_event(VK_X, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed X (Close Chest/Loot).");
+            NotifyAction("Press X");
         }
 
         public void ClickAt(int x, int y)
@@ -170,7 +223,7 @@ namespace Engine.Services.Implements
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
             Thread.Sleep(60);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Clicked at ({x}, {y}).");
+            NotifyAction($"Click ({x}, {y})");
         }
 
         public void DoubleClickAt(int x, int y)
@@ -184,7 +237,7 @@ namespace Engine.Services.Implements
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
             Thread.Sleep(50);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Double-clicked at ({x}, {y}).");
+            NotifyAction($"DoubleClick ({x}, {y})");
         }
 
         public void Drag(int startX, int startY, int endX, int endY, int durationMs = 300)
@@ -209,7 +262,7 @@ namespace Engine.Services.Implements
             // Hold briefly at end point to stop emulator map inertia before releasing
             Thread.Sleep(80);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Dragged from ({startX}, {startY}) to ({endX}, {endY}) in {durationMs}ms.");
+            NotifyAction($"Drag ({startX},{startY})->({endX},{endY})");
         }
 
         public void PressR()
@@ -218,7 +271,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_R, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(200);
             keybd_event(VK_R, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed R (Remove).");
+            NotifyAction("Press R");
         }
 
         public void PressO()
@@ -227,7 +280,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_O, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(200);
             keybd_event(VK_O, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed O (Confirm).");
+            NotifyAction("Press O");
         }
 
         public void PressY() => PressO();
@@ -238,7 +291,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_1, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_1, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 1 (Travel / Move).");
+            NotifyAction("Press 1");
         }
 
         public void PressP(bool ignoreBlock = false)
@@ -253,7 +306,25 @@ namespace Engine.Services.Implements
             keybd_event(VK_P, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_P, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed P.");
+            NotifyAction("Press P");
+        }
+
+        public void Press5()
+        {
+            byte scan = (byte)MapVirtualKey(VK_5, 0);
+            keybd_event(VK_5, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_5, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            NotifyAction("Press Num5");
+        }
+
+        public void Press6()
+        {
+            byte scan = (byte)MapVirtualKey(VK_6, 0);
+            keybd_event(VK_6, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+            Thread.Sleep(150);
+            keybd_event(VK_6, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            NotifyAction("Press Num6");
         }
 
         public void Press7()
@@ -262,7 +333,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_7, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_7, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 7 (Select Tool 2).");
+            NotifyAction("Press Num7");
         }
 
         public void Press8()
@@ -271,7 +342,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_8, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_8, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 8 (Select Tool 1).");
+            NotifyAction("Press Num8");
         }
 
         public void Press9()
@@ -280,7 +351,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_9, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_9, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed 9 (Open Craft Menu).");
+            NotifyAction("Press Num9");
         }
 
         public void PressW()
@@ -289,7 +360,7 @@ namespace Engine.Services.Implements
             keybd_event(VK_W, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_W, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed W (Travel / Move).");
+            NotifyAction("Press W");
         }
 
         public void PressA()
@@ -298,7 +369,100 @@ namespace Engine.Services.Implements
             keybd_event(VK_A, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(150);
             keybd_event(VK_A, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed A (Fast Travel / Run).");
+            NotifyAction("Press A");
+        }
+
+        public void HoldMoveKey(char directionKey, int durationMs)
+        {
+            byte vk = char.ToUpperInvariant(directionKey) switch
+            {
+                'W' => VK_W,
+                'A' => VK_A,
+                'S' => VK_S,
+                'D' => VK_D,
+                _ => VK_W
+            };
+
+            int holdMs = Math.Clamp(durationMs, 200, 5000);
+            byte scan = (byte)MapVirtualKey(vk, 0);
+            try
+            {
+                Interlocked.Exchange(ref _isHoldingMoveKey, 1);
+                keybd_event(vk, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+                NotifyAction($"Hold {char.ToUpperInvariant(directionKey)} ({holdMs}ms)");
+                Thread.Sleep(holdMs);
+            }
+            finally
+            {
+                keybd_event(vk, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                Interlocked.Exchange(ref _isHoldingMoveKey, 0);
+                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Released [{char.ToUpperInvariant(directionKey)}].");
+            }
+        }
+
+        public void HoldMoveKeys(string directionKeys, int durationMs)
+        {
+            if (string.IsNullOrWhiteSpace(directionKeys))
+                directionKeys = "W";
+
+            var pressed = new System.Collections.Generic.List<(char Key, byte Vk, byte Scan)>();
+            foreach (char raw in directionKeys.ToUpperInvariant())
+            {
+                byte vk = raw switch
+                {
+                    'W' => VK_W,
+                    'A' => VK_A,
+                    'S' => VK_S,
+                    'D' => VK_D,
+                    _ => 0
+                };
+                if (vk != 0 && !pressed.Exists(k => k.Vk == vk))
+                {
+                    pressed.Add((raw, vk, (byte)MapVirtualKey(vk, 0)));
+                }
+            }
+
+            if (pressed.Count == 0)
+            {
+                pressed.Add(('W', VK_W, (byte)MapVirtualKey(VK_W, 0)));
+            }
+
+            int holdMs = Math.Clamp(durationMs, 200, 5000);
+            string label = string.Join("+", pressed.ConvertAll(k => k.Key.ToString()));
+
+            try
+            {
+                Interlocked.Exchange(ref _isHoldingMoveKey, 1);
+                foreach (var k in pressed)
+                {
+                    keybd_event(k.Vk, k.Scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
+                }
+                NotifyAction($"Hold {label} ({holdMs}ms)");
+                Thread.Sleep(holdMs);
+            }
+            finally
+            {
+                foreach (var k in pressed)
+                {
+                    keybd_event(k.Vk, k.Scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                }
+                Interlocked.Exchange(ref _isHoldingMoveKey, 0);
+                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Released [{label}].");
+            }
+        }
+
+        public void ReleaseAllMovementKeys()
+        {
+            bool wasHolding = Interlocked.Exchange(ref _isHoldingMoveKey, 0) == 1;
+            foreach (byte vk in new[] { VK_W, VK_A, VK_S, VK_D })
+            {
+                byte scan = (byte)MapVirtualKey(vk, 0);
+                keybd_event(vk, scan, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            }
+            if (wasHolding)
+            {
+                NotifyAction("Release WASD");
+            }
         }
 
         public void AutoFarm()
@@ -313,6 +477,7 @@ namespace Engine.Services.Implements
                 byte scan = (byte)MapVirtualKey(VK_P, 0);
 
                 // Gửi sự kiện nhấn phím P
+                NotifyAction("Press P (AutoFarm)");
                 keybd_event(VK_P, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
                 Thread.Sleep(KeyPressDuration > 0 ? KeyPressDuration : 120);
 
@@ -335,6 +500,7 @@ namespace Engine.Services.Implements
         public void OpenChest()
         {
             int OpenChestDelay = 5000;
+            NotifyAction("Press F (OpenChest)");
             byte scan = (byte)MapVirtualKey(VK_F, 0);
             keybd_event(VK_F, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(KeyPressDuration);
@@ -354,6 +520,7 @@ namespace Engine.Services.Implements
 
         public void CollectItem()
         {
+            NotifyAction("Press F (CollectItem)");
             byte scan = (byte)MapVirtualKey(VK_F, 0);
             keybd_event(VK_F, scan, KEYEVENTF_KEYDOWN, UIntPtr.Zero);
             Thread.Sleep(KeyPressDuration);
@@ -364,6 +531,7 @@ namespace Engine.Services.Implements
         public void InteractItem()
         {
             const int totalHits = 4;
+            NotifyAction("Press F x4 (InteractItem)");
             const int ActionDelay = 500;
             byte scan = (byte)MapVirtualKey(VK_F, 0);
 
@@ -432,7 +600,7 @@ namespace Engine.Services.Implements
                 // Bouncing Guard: Đệm 150ms để giả lập và game ghi nhận nhịp bấm phím đơn chuẩn xác
                 Thread.Sleep(150);
 
-                Debug.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [Action] Pressed H -> Quick Heal triggered ({cooldown}ms CD).");
+                NotifyAction("Press H (Heal)");
                 return true;
             }
             catch (Exception ex)

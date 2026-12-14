@@ -40,9 +40,9 @@ namespace Engine.Services.Implements
                             g.CopyFromScreen(enemyX, enemyY, 0, 0, new Size(enemyW, enemyH), CopyPixelOperation.SourceCopy);
                         }
 
-                        double redPercent = HealthBarScanner.MeasureRedBarPercentageHSV(enemyBmp);
+                        double redPercent = MeasureCenteredEnemyRedBarPercentage(enemyBmp);
                         info.EnemyHpPercentage = Math.Round(redPercent, 1);
-                        info.HasEnemy = redPercent >= 3.0;
+                        info.HasEnemy = redPercent >= 4.5;
                     }
                     catch (Exception ex)
                     {
@@ -239,13 +239,230 @@ namespace Engine.Services.Implements
                     g.CopyFromScreen(enemyX, enemyY, 0, 0, new Size(enemyW, enemyH), CopyPixelOperation.SourceCopy);
                 }
 
-                double redPercent = HealthBarScanner.MeasureRedBarPercentageHSV(bmp);
-                return redPercent >= 3.0;
+                // Require a genuinely contiguous horizontal + vertical red bar band (not scattered red dots/berries),
+                // while staying sensitive enough to track the remaining sliver as enemy HP drains right-to-left.
+                double redPercent = MeasureContiguousEnemyRedBar(bmp, requireCentered: false);
+                return redPercent >= 2.5;
             }
             catch
             {
                 return false;
             }
+        }
+
+        public double MeasureEnemyRedBarPercentageFromScreen(int enemyX, int enemyY, int enemyW, int enemyH)
+        {
+            if (enemyW <= 4 || enemyH <= 4) return 0.0;
+
+            try
+            {
+                using var bmp = new Bitmap(enemyW, enemyH, PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(enemyX, enemyY, 0, 0, new Size(enemyW, enemyH), CopyPixelOperation.SourceCopy);
+                }
+
+                return Math.Round(MeasureCenteredEnemyRedBarPercentage(bmp), 1);
+            }
+            catch
+            {
+                return 0.0;
+            }
+        }
+
+        /// <summary>
+        /// Sensitive red-pixel classifier tailored for Grim Soul enemy HP bars (both bright top and darker shaded bottom rows),
+        /// strictly rejecting brown ground, orange wood, and yellow/tan UI borders.
+        /// </summary>
+        public static bool IsEnemyBarRedPixel(byte r, byte g, byte b)
+        {
+            if (r < 98) return false;
+            int rg = r - g;
+            int rb = r - b;
+            if (rg < 30 || rb < 30) return false;
+
+            // Reject orange/yellow/tan: green & blue channels must stay well below red
+            if (g > (int)(r * 0.65) || b > (int)(r * 0.65)) return false;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Measures the contiguous centered horizontal red HP bar length relative to the total width of the Enemy Bar frame.
+        /// Requires a solid, continuous horizontal red strip spanning consecutive vertical rows with overlapping X-ranges,
+        /// making detection both more sensitive to real enemy bars (even weak/damaged enemies) and immune to scattered red objects.
+        /// </summary>
+        public static double MeasureCenteredEnemyRedBarPercentage(Bitmap bitmap)
+        {
+            return MeasureContiguousEnemyRedBar(bitmap, requireCentered: true);
+        }
+
+        /// <summary>
+        /// Detects a strictly contiguous red horizontal bar rectangle:
+        /// - Horizontal runs allow at most 1px gap (solid continuous red line).
+        /// - At least 3 consecutive vertical rows must have horizontally overlapping red runs.
+        /// - Fill density inside the detected band must be >= 72% (solid HP bar, rejecting noisy berry bushes/leaves).
+        /// - Horizontal aspect ratio must look like a bar (width >= height * 1.4, or width >= minBarWidthPx).
+        /// </summary>
+        private static double MeasureContiguousEnemyRedBar(Bitmap bitmap, bool requireCentered)
+        {
+            if (bitmap == null || bitmap.Width <= 8 || bitmap.Height <= 3)
+                return 0.0;
+
+            int width = bitmap.Width;
+            int height = bitmap.Height;
+
+            var rect = new Rectangle(0, 0, width, height);
+            BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            int stride = Math.Abs(data.Stride);
+            byte[] bytes = new byte[stride * height];
+            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            bitmap.UnlockBits(data);
+
+            int minBarWidthPx = requireCentered
+                ? Math.Max(10, (int)(width * 0.045))
+                : Math.Max(7, (int)(width * 0.025));
+
+            int centerLeftBound = (int)(width * 0.22);
+            int centerRightBound = (int)(width * 0.78);
+            int minConsecutiveRows = Math.Max(3, Math.Min(4, height / 7));
+
+            // For each row, find the longest strictly continuous horizontal red run (gap <= 1px)
+            var rowStart = new int[height];
+            var rowEnd = new int[height];
+            var rowLen = new int[height];
+
+            for (int y = 0; y < height; y++)
+            {
+                int rowOffset = y * stride;
+                int bestS = -1, bestE = -1, bestL = 0;
+
+                int x = 0;
+                while (x < width)
+                {
+                    int px = rowOffset + (x * 4);
+                    if (!IsEnemyBarRedPixel(bytes[px + 2], bytes[px + 1], bytes[px]))
+                    {
+                        x++;
+                        continue;
+                    }
+
+                    int s = x;
+                    int e = x;
+                    int gap = 0;
+                    x++;
+
+                    // Strictly continuous horizontal red line (at most 1px anti-aliasing gap)
+                    while (x < width)
+                    {
+                        int p = rowOffset + (x * 4);
+                        if (IsEnemyBarRedPixel(bytes[p + 2], bytes[p + 1], bytes[p]))
+                        {
+                            e = x;
+                            gap = 0;
+                        }
+                        else
+                        {
+                            gap++;
+                            if (gap > 1) break;
+                        }
+                        x++;
+                    }
+
+                    int len = e - s + 1;
+                    bool passesCenter = !requireCentered || (s <= centerRightBound && e >= centerLeftBound);
+                    if (passesCenter && len >= minBarWidthPx && len > bestL)
+                    {
+                        bestS = s;
+                        bestE = e;
+                        bestL = len;
+                    }
+                }
+
+                rowStart[y] = bestS;
+                rowEnd[y] = bestE;
+                rowLen[y] = bestL;
+            }
+
+            // Find the best vertically-contiguous band of overlapping horizontal red runs
+            int bestBandWidth = 0;
+            int yIdx = 0;
+            while (yIdx < height)
+            {
+                if (rowLen[yIdx] < minBarWidthPx)
+                {
+                    yIdx++;
+                    continue;
+                }
+
+                int bandTop = yIdx;
+                int bandBottom = yIdx;
+                int bandMinX = rowStart[yIdx];
+                int bandMaxX = rowEnd[yIdx];
+                int bandBestRowLen = rowLen[yIdx];
+                yIdx++;
+
+                while (yIdx < height && rowLen[yIdx] >= minBarWidthPx)
+                {
+                    // Adjacent row's red run must horizontally overlap the previous row by >= 55% of shorter run
+                    int overlapStart = Math.Max(rowStart[yIdx], rowStart[yIdx - 1]);
+                    int overlapEnd = Math.Min(rowEnd[yIdx], rowEnd[yIdx - 1]);
+                    int overlapLen = overlapEnd - overlapStart + 1;
+                    int minAdjLen = Math.Min(rowLen[yIdx], rowLen[yIdx - 1]);
+
+                    if (overlapLen < (int)(minAdjLen * 0.55))
+                        break;
+
+                    bandBottom = yIdx;
+                    if (rowStart[yIdx] < bandMinX) bandMinX = rowStart[yIdx];
+                    if (rowEnd[yIdx] > bandMaxX) bandMaxX = rowEnd[yIdx];
+                    if (rowLen[yIdx] > bandBestRowLen) bandBestRowLen = rowLen[yIdx];
+                    yIdx++;
+                }
+
+                int bandHeight = bandBottom - bandTop + 1;
+                if (bandHeight < minConsecutiveRows)
+                    continue;
+
+                // Reject tall square/round red blobs (e.g. berries/markers) when scanning initial bar
+                if (requireCentered && bandBestRowLen < (int)(bandHeight * 1.4))
+                    continue;
+
+                // Verify solid fill density inside the core horizontal span of the band (>= 72% red)
+                int coreLeft = bandMinX + 1;
+                int coreRight = bandMaxX - 1;
+                if (coreRight < coreLeft) { coreLeft = bandMinX; coreRight = bandMaxX; }
+
+                int totalBoxPx = 0;
+                int redBoxPx = 0;
+                for (int by = bandTop; by <= bandBottom; by++)
+                {
+                    int off = by * stride;
+                    int sX = Math.Max(coreLeft, rowStart[by]);
+                    int eX = Math.Min(coreRight, rowEnd[by]);
+                    for (int bx = sX; bx <= eX; bx++)
+                    {
+                        totalBoxPx++;
+                        int p = off + (bx * 4);
+                        if (IsEnemyBarRedPixel(bytes[p + 2], bytes[p + 1], bytes[p]))
+                        {
+                            redBoxPx++;
+                        }
+                    }
+                }
+
+                double fillDensity = totalBoxPx > 0 ? (double)redBoxPx / totalBoxPx : 0.0;
+                if (fillDensity >= 0.72 && bandBestRowLen > bestBandWidth)
+                {
+                    bestBandWidth = bandBestRowLen;
+                }
+            }
+
+            if (bestBandWidth < minBarWidthPx)
+                return 0.0;
+
+            double percentage = (bestBandWidth / (double)width) * 100.0;
+            return Math.Clamp(percentage, 0.0, 100.0);
         }
 
         public void Dispose()

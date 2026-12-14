@@ -776,6 +776,188 @@ namespace Engine.Services.Implements
         }
 
         // ═══════════════════════════════════════════════════════════════════
+        // 7. GLOBAL MAP EVENT POPUP DETECTION (Title top-right + [CLOSE]/[SHOW])
+        // ═══════════════════════════════════════════════════════════════════
+        public DetectedMapLocation? FindEventPopupCloseButtonFromScreen(int mrX, int mrY, int mrW, int mrH)
+        {
+            using var bmp = CaptureScreenRect(mrX, mrY, mrW, mrH);
+            if (bmp == null) return null;
+            return FindEventPopupCloseButtonFromBitmap(bmp, mrX, mrY);
+        }
+
+        public DetectedMapLocation? FindEventPopupCloseButtonFromBitmap(Bitmap bitmap, int screenOffsetX = 0, int screenOffsetY = 0)
+        {
+            if (bitmap == null || bitmap.Width <= 120 || bitmap.Height <= 100)
+                return null;
+
+            var (bytes, stride, w, h) = ExtractBytes(bitmap);
+
+            // Fast pre-check (< 2ms): Event popups have a centered medium-width double gold border frame
+            // (span ~44%-72% of MR width, topY ~15%-42%, bottomY ~55%-80%).
+            // Wider Travel Popups (Your Stronghold / Pine Thicket / Pine Grove) span ~76%-88% width and are rejected immediately.
+            var frame = FindEventPopupFrameBounds(bytes, stride, w, h);
+            if (!frame.Found)
+                return null;
+
+            int frameW = frame.RightX - frame.LeftX;
+            int frameH = frame.BottomY - frame.TopY;
+
+            // [CLOSE] button sits bottom-left directly below the popup's bottom gold border;
+            // [SHOW] button sits bottom-right directly beside it.
+            int btnTopY = Math.Clamp(frame.BottomY + 2, 0, h - 16);
+            int btnH = Math.Min(h - btnTopY, Math.Max(26, (int)(h * 0.125)));
+
+            int closeLeftX = Math.Clamp(frame.LeftX + (int)(frameW * 0.12), 0, w - 20);
+            int closeW = Math.Min(w - closeLeftX, Math.Max(40, (int)(frameW * 0.37)));
+
+            int showLeftX = Math.Clamp(frame.LeftX + (int)(frameW * 0.51), 0, w - 20);
+            int showW = Math.Min(w - showLeftX, Math.Max(40, (int)(frameW * 0.37)));
+
+            double closeSim = 0.0;
+            double showSim = 0.0;
+            bool hasRightTitle = false;
+
+            if (_textScanner != null && btnH >= 16)
+            {
+                // 1. OCR verify [CLOSE] button on bottom-left
+                if (closeW >= 24)
+                {
+                    using var closeCrop = bitmap.Clone(new Rectangle(closeLeftX, btnTopY, closeW, btnH), bitmap.PixelFormat);
+                    string closeOcr = CleanPopupTitleOcr(_textScanner.ScanTextFromBitmap(closeCrop));
+                    closeSim = TextMatcher.CalculateSimilarity(closeOcr, "CLOSE");
+                }
+
+                // 2. OCR verify [SHOW] button on bottom-right (if CLOSE wasn't already super confident)
+                if (closeSim < 0.75 && showW >= 24)
+                {
+                    using var showCrop = bitmap.Clone(new Rectangle(showLeftX, btnTopY, showW, btnH), bitmap.PixelFormat);
+                    string showOcr = CleanPopupTitleOcr(_textScanner.ScanTextFromBitmap(showCrop));
+                    showSim = TextMatcher.CalculateSimilarity(showOcr, "SHOW");
+                }
+
+                // 3. OCR verify Event title on TOP-RIGHT of the popup (e.g. "FALLEN KNIGHT IV")
+                int titleX = Math.Clamp(frame.LeftX + (int)(frameW * 0.42), 0, w - 20);
+                int titleY = Math.Clamp(frame.TopY + (int)(frameH * 0.04), 0, h - 16);
+                int titleW = Math.Min(w - titleX, Math.Max(40, frame.RightX - titleX - 8));
+                int titleH = Math.Min(h - titleY, Math.Max(26, (int)(frameH * 0.28)));
+                if (titleW >= 24 && titleH >= 16)
+                {
+                    using var titleCrop = bitmap.Clone(new Rectangle(titleX, titleY, titleW, titleH), bitmap.PixelFormat);
+                    string titleOcr = CleanPopupTitleOcr(_textScanner.ScanTextFromBitmap(titleCrop));
+                    hasRightTitle = titleOcr.Count(char.IsLetter) >= 4;
+                }
+            }
+
+            // Confirm Event Popup: must match CLOSE or SHOW button text (or strong CLOSE+SHOW/right-title combo)
+            double bestBtnSim = Math.Max(closeSim, showSim);
+            if (bestBtnSim < 0.58)
+                return null;
+
+            int closeCenterX = closeLeftX + closeW / 2;
+            int closeCenterY = btnTopY + btnH / 2;
+            double conf = Math.Clamp(bestBtnSim * (hasRightTitle ? 1.0 : 0.92), 0.60, 1.0);
+
+            Debug.WriteLine($"[GlobalMapScanner EventPopup] CLOSE=({closeCenterX},{closeCenterY}) closeSim={closeSim:P0} showSim={showSim:P0} rightTitle={hasRightTitle}");
+
+            return new DetectedMapLocation
+            {
+                RelativeX = closeCenterX,
+                RelativeY = closeCenterY,
+                ScreenX = screenOffsetX + closeCenterX,
+                ScreenY = screenOffsetY + closeCenterY,
+                Width = closeW,
+                Height = btnH,
+                Confidence = Math.Round(conf, 3)
+            };
+        }
+
+        private static (bool Found, int TopY, int BottomY, int LeftX, int RightX) FindEventPopupFrameBounds(byte[] bytes, int stride, int w, int h)
+        {
+            int scanLeft = (int)(w * 0.10);
+            int scanRight = (int)(w * 0.90);
+
+            // 1. Find topmost centered horizontal gold border line (y: 12%..42%)
+            int topY = -1, topLeft = 0, topRight = 0;
+            int topMinY = Math.Max(2, (int)(h * 0.12));
+            int topMaxY = Math.Min(h - 20, (int)(h * 0.42));
+
+            for (int y = topMinY; y <= topMaxY; y++)
+            {
+                if (TryFindGoldBorderRow(bytes, stride, w, h, y, scanLeft, scanRight, 0.44, 0.72, out int lx, out int rx))
+                {
+                    int midX = (lx + rx) / 2;
+                    if (Math.Abs(midX - w / 2) <= w * 0.10)
+                    {
+                        topY = y;
+                        topLeft = lx;
+                        topRight = rx;
+                        break;
+                    }
+                }
+            }
+
+            if (topY < 0)
+                return (false, 0, 0, 0, 0);
+
+            // 2. Find bottommost matching horizontal gold border line (y: 52%..84%)
+            int botY = -1;
+            int botMinY = Math.Max(topY + (int)(h * 0.28), (int)(h * 0.52));
+            int botMaxY = Math.Min(h - 10, (int)(h * 0.84));
+
+            for (int y = botMaxY; y >= botMinY; y--)
+            {
+                if (TryFindGoldBorderRow(bytes, stride, w, h, y, scanLeft, scanRight, 0.44, 0.72, out int lx, out int rx))
+                {
+                    if (Math.Abs(lx - topLeft) <= w * 0.06 && Math.Abs(rx - topRight) <= w * 0.06)
+                    {
+                        botY = y;
+                        break;
+                    }
+                }
+            }
+
+            if (botY < 0 || (botY - topY) < h * 0.28)
+                return (false, 0, 0, 0, 0);
+
+            return (true, topY, botY, topLeft, topRight);
+        }
+
+        private static bool TryFindGoldBorderRow(
+            byte[] bytes, int stride, int w, int h, int y,
+            int scanLeft, int scanRight, double minWidthRatio, double maxWidthRatio,
+            out int firstX, out int lastX)
+        {
+            firstX = -1;
+            lastX = -1;
+            int rowOffset = y * stride;
+            int nextRowOffset = Math.Min(h - 1, y + 1) * stride;
+            int goldCount = 0;
+
+            for (int x = scanLeft; x < scanRight; x += 2)
+            {
+                int px1 = rowOffset + (x * 4);
+                int px2 = nextRowOffset + (x * 4);
+
+                bool isGold = IsPopupGoldBorderPixel(bytes[px1 + 2], bytes[px1 + 1], bytes[px1])
+                           || IsPopupGoldBorderPixel(bytes[px2 + 2], bytes[px2 + 1], bytes[px2]);
+
+                if (isGold)
+                {
+                    goldCount++;
+                    if (firstX < 0) firstX = x;
+                    lastX = x;
+                }
+            }
+
+            int spanW = (firstX >= 0 && lastX > firstX) ? (lastX - firstX) : 0;
+            if (spanW < w * minWidthRatio || spanW > w * maxWidthRatio)
+                return false;
+
+            double lineFill = (double)(goldCount * 2) / spanW;
+            return lineFill >= 0.62;
+        }
+
+        // ═══════════════════════════════════════════════════════════════════
         // CONNECTED-COMPONENT CLUSTERING & COLOR PREDICATES
         // ═══════════════════════════════════════════════════════════════════
         private sealed class BlobInfo

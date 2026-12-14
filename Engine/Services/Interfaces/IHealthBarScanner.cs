@@ -27,5 +27,11 @@ namespace Engine.Services.Interfaces
         /// Parses player status from an existing Bitmap.
         /// </summary>
         Task<PlayerHealthInfo> ParseHealthBitmapAsync(Bitmap bitmap, int maxHealth = 120, int barHeightPercent = 25);
+
+        /// <summary>
+        /// Scans a single HP region (Region 8: HP Start inside Inventory/Chest UI) using both red bar measurement
+        /// and OCR digit fallback without triggering auto-heal.
+        /// </summary>
+        Task<PlayerHealthInfo> ScanSingleHpBoxFromScreenAsync(int screenX, int screenY, int width, int height, int maxHealth = 120);
     }
 }

@@ -25,6 +25,40 @@ namespace UI.Windows
         private const string ZonePineThicket = "Pine Thicket";
         private const string ZonePineGrove = "Pine Grove";
 
+        private DateTime? _zoneFarmStartUtc = null;
+        private bool _isExitingZone = false;
+        private bool _isImmediateZoneExit = false;
+        private readonly System.Threading.SemaphoreSlim _exitZoneLock = new(1, 1);
+        private readonly Random _exitRng = new();
+
+        private int GetConfiguredMaxFarmMinutes()
+        {
+            var r2 = _overlay.SubRegions.FirstOrDefault(r => r.Id == 2);
+            return (r2 != null && r2.MaxFarmMinutes > 0) ? r2.MaxFarmMinutes : 5;
+        }
+
+        private async Task OnEnteredFarmingZoneAsync(string zoneName)
+        {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(7, $"Region Scan Text (Entered {zoneName})");
+            _zoneFarmStartUtc = DateTime.UtcNow;
+            ResetInventoryCheckClock();
+            _terminalLog.Log(2, $"zone entered: \"{zoneName}\" -> waiting 1.5s then auto-equipping zone weapon (press: Num6) | farm timer started (max {GetConfiguredMaxFarmMinutes()}m)");
+
+            await DelayWhileScanningAsync(1500);
+            if (_isScanning)
+            {
+                await Task.Run(() => _action.Press6());
+                await DelayWhileScanningAsync(250);
+                _terminalLog.Log(7, $"zone entered: \"{zoneName}\" -> pressed [Num6] to select zone weapon.");
+            }
+        }
+
+        private bool HasExceededMaxZoneFarmTime()
+        {
+            if (!_zoneFarmStartUtc.HasValue) return false;
+            return (DateTime.UtcNow - _zoneFarmStartUtc.Value).TotalMinutes >= GetConfiguredMaxFarmMinutes();
+        }
+
         /// <summary>
         /// Main R7 (Scan Text) & Global Map Farm Cycle pipeline. Runs at most once every 2 seconds.
         /// Cycle: Your Stronghold (2) -> Pine Thicket / Skull-1 (2) -> Enter -> Farm -> Leave
@@ -33,6 +67,7 @@ namespace UI.Windows
         /// </summary>
         private async Task ExecuteFarmCyclePipelineAsync(SubRegion region)
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(7, "Region Scan Text (Farm Cycle)");
             if (!await _textScanLock.WaitAsync(0))
                 return;
 
@@ -45,6 +80,11 @@ namespace UI.Windows
 
             try
             {
+                // Dismiss any Global Map Event Popup (e.g. Fallen Knight IV with title on top-right + [CLOSE]/[SHOW])
+                // BEFORE scanning R7 zone text or moving to another zone.
+                await DismissEventPopupIfPresentAsync();
+                if (!_isScanning) return;
+
                 Rect bounds = _overlay.GetSubRegionScreenBounds(7);
                 if (bounds.IsEmpty || bounds.Width <= 4 || bounds.Height <= 4)
                     return;
@@ -64,6 +104,12 @@ namespace UI.Windows
                 bool atHome = IsStrongholdText(text, out double homeSim);
                 bool atSkull1 = IsPineThicketText(text, out double s1Sim);
                 bool atSkull2 = IsPineGroveText(text, out double s2Sim);
+
+                // Whenever Global Map shows any zone banner, character is outside farming zones -> clear zone timer
+                if (atHome || atSkull1 || atSkull2)
+                {
+                    _zoneFarmStartUtc = null;
+                }
 
                 // Cycle ALWAYS starts when detecting "Your Stronghold"
                 if (!FarmCycle.IsCycleActive)
@@ -92,6 +138,7 @@ namespace UI.Windows
                         if (entered)
                         {
                             FarmCycle.Skull1Count = 1;
+                            await OnEnteredFarmingZoneAsync(ZonePineThicket);
                             _terminalLog.Log(7, $"[Leg 1 Done] Entered Pine Thicket! | {FarmCycle.Summary}");
                         }
                     }
@@ -106,12 +153,13 @@ namespace UI.Windows
                     if (entered)
                     {
                         FarmCycle.Skull1Count = 1;
+                        await OnEnteredFarmingZoneAsync(ZonePineThicket);
                         _terminalLog.Log(7, $"[Leg 1 Done] Entered Pine Thicket! | {FarmCycle.Summary}");
                     }
                     return;
                 }
 
-                // ── RECOVERY: Arrived at Skull-2 (Skull2=1) but haven't entered yet -> pan up & retry Enter ──
+                // ── RECOVERY: Arrived at Skull-2 (Skull2=1) but haven't entered yet -> pan up, Enter & immediately exit via fog ──
                 if (atSkull2 && FarmCycle.Skull1Count == 1 && FarmCycle.Skull2Count == 1)
                 {
                     _terminalLog.Log(7, $"[Leg 2 Retry] At Pine Grove ({s2Sim:P0}) -> panning map up & clicking Enter...");
@@ -120,12 +168,17 @@ namespace UI.Windows
                     if (entered)
                     {
                         FarmCycle.Skull2Count = 0;
-                        _terminalLog.Log(7, $"[Leg 2 Done] Entered Pine Grove! | {FarmCycle.Summary}");
+                        _isExitingZone = true;
+                        _isImmediateZoneExit = true;
+                        IsFarming = false;
+                        _zoneFarmStartUtc = null;
+                        _terminalLog.Log(7, $"[Leg 2 Done] Entered Pine Grove (Skull-2) -> skipping farm, immediately exiting via Mini Map fog! | {FarmCycle.Summary}");
+                        _ = ExitCurrentZoneToGlobalMapAsync(immediateFogExit: true, zoneLabel: ZonePineGrove);
                     }
                     return;
                 }
 
-                // ── LEG 2: Skull-1 (1) & Skull-2 (1) -> Skull-2 (Pine Grove) -> Pan Up -> Enter ──
+                // ── LEG 2: Skull-1 (1) & Skull-2 (1) -> Skull-2 (Pine Grove) -> Pan Up -> Enter -> Immediately Exit via Fog ──
                 if (atSkull1 && FarmCycle.Skull1Count == 1 && FarmCycle.Skull2Count == 1)
                 {
                     _terminalLog.Log(7, $"[Leg 2] Pine Thicket ({s1Sim:P0}) -> Pine Grove (Skull-2)");
@@ -145,7 +198,12 @@ namespace UI.Windows
                         if (entered)
                         {
                             FarmCycle.Skull2Count = 0;
-                            _terminalLog.Log(7, $"[Leg 2 Done] Entered Pine Grove! | {FarmCycle.Summary}");
+                            _isExitingZone = true;
+                            _isImmediateZoneExit = true;
+                            IsFarming = false;
+                            _zoneFarmStartUtc = null;
+                            _terminalLog.Log(7, $"[Leg 2 Done] Entered Pine Grove (Skull-2) -> skipping farm, immediately exiting via Mini Map fog! | {FarmCycle.Summary}");
+                            _ = ExitCurrentZoneToGlobalMapAsync(immediateFogExit: true, zoneLabel: ZonePineGrove);
                         }
                     }
                     return;
@@ -171,6 +229,7 @@ namespace UI.Windows
                         if (entered)
                         {
                             FarmCycle.Skull1Count = 0;
+                            await OnEnteredFarmingZoneAsync(ZonePineThicket);
                             _terminalLog.Log(7, $"[Leg 3 Done] Entered Pine Thicket (2nd farm)! | {FarmCycle.Summary}");
                         }
                     }
@@ -185,6 +244,7 @@ namespace UI.Windows
                     if (entered)
                     {
                         FarmCycle.Skull1Count = 0;
+                        await OnEnteredFarmingZoneAsync(ZonePineThicket);
                         _terminalLog.Log(7, $"[Leg 3 Done] Entered Pine Thicket (2nd farm)! | {FarmCycle.Summary}");
                     }
                     return;
@@ -515,6 +575,43 @@ namespace UI.Windows
             await DelayWhileScanningAsync(600);
         }
 
+        /// <summary>
+        /// Checks Main Region for a Global Map Event Popup (title on top-right, bottom-left [CLOSE] & bottom-right [SHOW]).
+        /// If detected, clicks the bottom-left [CLOSE] button (retrying up to 3 times in case multiple popups stack).
+        /// Fast path (< 2ms) when no centered event popup frame is present.
+        /// </summary>
+        private async Task<bool> DismissEventPopupIfPresentAsync()
+        {
+            if (!_isScanning) return false;
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(7, "Region Scan Text (Dismiss Event Popup)");
+
+            Rect mrBounds = _overlay.GetScreenBounds();
+            if (mrBounds.IsEmpty || mrBounds.Width <= 120 || mrBounds.Height <= 100)
+                return false;
+
+            int mrX = (int)Math.Round(mrBounds.X);
+            int mrY = (int)Math.Round(mrBounds.Y);
+            int mrW = (int)Math.Round(mrBounds.Width);
+            int mrH = (int)Math.Round(mrBounds.Height);
+
+            bool dismissedAny = false;
+            const int maxDismisses = 3;
+
+            for (int i = 1; i <= maxDismisses && _isScanning; i++)
+            {
+                var closeBtn = await Task.Run(() => _globalMapScanner.FindEventPopupCloseButtonFromScreen(mrX, mrY, mrW, mrH));
+                if (closeBtn == null)
+                    break;
+
+                dismissedAny = true;
+                _terminalLog.Log(7, $"event popup detected -> clicking [CLOSE] at ({closeBtn.ScreenX}, {closeBtn.ScreenY}) [conf: {closeBtn.Confidence:P0}]");
+                await Task.Run(() => _action.ClickAt(closeBtn.ScreenX, closeBtn.ScreenY));
+                await DelayWhileScanningAsync(600);
+            }
+
+            return dismissedAny;
+        }
+
         private async Task WaitTravelDurationAsync(int totalWaitMs, string targetZoneName, string keyLabel)
         {
             int remainingMs = totalWaitMs;
@@ -685,6 +782,271 @@ namespace UI.Windows
 
             similarity = TextMatcher.CalculateSimilarity(scannedText, expectedZoneName);
             return similarity >= minSimilarity;
+        }
+
+        /// <summary>
+        /// Exits the current zone to the Global Map.
+        /// - When <paramref name="immediateFogExit"/> is true (e.g. Skull-2 / Pine Grove right after Enter):
+        ///   skips farming/combat, waits for the Mini Map to load, scans Mini Map for the nearest continuous
+        ///   light gray-brown fog ("màn sương"), and walks straight toward the fog until Global Map is detected.
+        /// - Otherwise (after MaxFarmMinutes in Skull-1): stops Auto-Farm, checks Mini Map for visible fog first,
+        ///   and falls back to W/A/S/D exploration with Mini Map obstacle detection until Global Map is detected.
+        /// </summary>
+        private async Task ExitCurrentZoneToGlobalMapAsync(bool immediateFogExit = false, string? zoneLabel = null)
+        {
+            if (!_isScanning)
+                return;
+
+            if (!await _exitZoneLock.WaitAsync(0))
+                return;
+
+            string ctxLabel = immediateFogExit
+                ? $"Region Mini Map (Exit {zoneLabel ?? "Skull-2"} Fog)"
+                : "Region Mini Map (Exit Zone)";
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(2, ctxLabel);
+
+            _isExitingZone = true;
+            _isImmediateZoneExit = immediateFogExit;
+            try
+            {
+                Rect r7Bounds = _overlay.GetSubRegionScreenBounds(7);
+                int r7X = (int)Math.Round(r7Bounds.X);
+                int r7Y = (int)Math.Round(r7Bounds.Y);
+                int r7W = (int)Math.Round(r7Bounds.Width);
+                int r7H = (int)Math.Round(r7Bounds.Height);
+
+                Rect mmBounds = _overlay.GetSubRegionScreenBounds(2);
+                int mmX = (int)Math.Round(mmBounds.X);
+                int mmY = (int)Math.Round(mmBounds.Y);
+                int mmW = (int)Math.Round(mmBounds.Width);
+                int mmH = (int)Math.Round(mmBounds.Height);
+                bool canTrackMiniMap = !mmBounds.IsEmpty && mmW > 16 && mmH > 16;
+
+                if (immediateFogExit)
+                {
+                    IsFarming = false;
+                    _zoneFarmStartUtc = null;
+                    _terminalLog.Log(2, $"exit {zoneLabel ?? "Skull-2"}: immediate fog exit -> waiting for Mini Map to load & scanning nearest fog...");
+                    _terminalLog.Log(7, $"exit {zoneLabel ?? "Skull-2"}: scanning Mini Map for nearest fog border to leave immediately...");
+
+                    // Wait for loading screen to finish (poll Mini Map up to 8s until continuous fog border appears)
+                    DateTime waitStart = DateTime.UtcNow;
+                    await DelayWhileScanningAsync(1500);
+                    while (_isScanning && (DateTime.UtcNow - waitStart).TotalSeconds < 8.0)
+                    {
+                        if (canTrackMiniMap)
+                        {
+                            var probeFog = await Task.Run(() => _miniMapScanner.DetectNearestFogDirectionFromScreen(mmX, mmY, mmW, mmH));
+                            if (probeFog.HasFog)
+                            {
+                                _terminalLog.Log(2, $"exit {zoneLabel ?? "Skull-2"}: zone loaded & fog detected [{probeFog.Keys}] (vec=({probeFog.DirX:F1},{probeFog.DirY:F1}), dist={probeFog.NearestDistance:F0}, px={probeFog.FogPixelCount})");
+                                break;
+                            }
+                        }
+                        await DelayWhileScanningAsync(350);
+                    }
+                }
+                else
+                {
+                    int maxMin = GetConfiguredMaxFarmMinutes();
+                    _terminalLog.Log(2, $"farm timer: reached {maxMin}m limit -> exiting current zone to Global Map...");
+                    _terminalLog.Log(7, $"exit zone: reached {maxMin}m limit -> moving out of zone...");
+
+                    // Stop Auto-Farm first if currently farming
+                    if (IsFarming)
+                    {
+                        IsFarming = false;
+                        await Task.Run(() => _action.PressAttack());
+                        await DelayWhileScanningAsync(400);
+                    }
+                }
+
+                string[] allDirections = { "W", "A", "S", "D" };
+                string lastKeys = string.Empty;
+                var recentlyStuckKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                const int holdsPerDirection = 5;
+                const double stuckDiffThreshold = 2.2;
+
+                while (_isScanning && _isExitingZone)
+                {
+                    // 1. Scan Mini Map for the nearest continuous fog ("màn sương") first!
+                    string moveKeys = string.Empty;
+                    bool guidedByFog = false;
+
+                    if (canTrackMiniMap)
+                    {
+                        var fog = await Task.Run(() => _miniMapScanner.DetectNearestFogDirectionFromScreen(mmX, mmY, mmW, mmH));
+                        if (fog.HasFog && !string.IsNullOrEmpty(fog.Keys))
+                        {
+                            if (!recentlyStuckKeys.Contains(fog.Keys))
+                            {
+                                moveKeys = fog.Keys;
+                                guidedByFog = true;
+                                _terminalLog.Log(2, $"exit zone: fog detected -> heading [{moveKeys}] (vec=({fog.DirX:F1},{fog.DirY:F1}), dist={fog.NearestDistance:F0}, px={fog.FogPixelCount})");
+                            }
+                            else if (fog.Keys.Length == 2)
+                            {
+                                // Diagonal got blocked by an obstacle -> try each single component direction toward the fog
+                                foreach (char c in fog.Keys)
+                                {
+                                    string single = c.ToString();
+                                    if (!recentlyStuckKeys.Contains(single))
+                                    {
+                                        moveKeys = single;
+                                        guidedByFog = true;
+                                        _terminalLog.Log(2, $"exit zone: diagonal [{fog.Keys}] blocked -> trying fog component [{moveKeys}]");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Fallback to another W/A/S/D direction if no fog is currently visible or fog directions were stuck
+                    if (string.IsNullOrEmpty(moveKeys))
+                    {
+                        if (recentlyStuckKeys.Count >= allDirections.Length)
+                        {
+                            recentlyStuckKeys.Clear();
+                        }
+
+                        var candidates = allDirections.Where(d => d != lastKeys && !recentlyStuckKeys.Contains(d)).ToArray();
+                        if (candidates.Length == 0)
+                            candidates = allDirections.Where(d => d != lastKeys).ToArray();
+
+                        moveKeys = candidates[_exitRng.Next(candidates.Length)];
+                        _terminalLog.Log(2, $"exit zone: no clear fog direction -> exploring [{moveKeys}] (hold 1.5s × {holdsPerDirection})");
+                    }
+
+                    lastKeys = moveKeys;
+                    int consecutiveStuck = 0;
+                    bool exitedToGlobalMap = false;
+
+                    for (int step = 1; step <= holdsPerDirection && _isScanning; step++)
+                    {
+                        // During normal Skull-1 exit, wait if combat or container UI interrupts.
+                        // During immediate Skull-2 fog exit, keep running straight out (R1 Healthbar still heals).
+                        while (_isScanning && ((!immediateFogExit && _isCombatActive) || IsContainerUiOpen))
+                        {
+                            await DelayWhileScanningAsync(300);
+                        }
+                        if (!_isScanning) break;
+
+                        // If exploring blindly and fog comes into view mid-walk, immediately re-aim toward the fog!
+                        if (!guidedByFog && canTrackMiniMap && step > 1)
+                        {
+                            var midFog = await Task.Run(() => _miniMapScanner.DetectNearestFogDirectionFromScreen(mmX, mmY, mmW, mmH));
+                            if (midFog.HasFog && !string.IsNullOrEmpty(midFog.Keys) && !recentlyStuckKeys.Contains(midFog.Keys))
+                            {
+                                moveKeys = midFog.Keys;
+                                guidedByFog = true;
+                                _terminalLog.Log(2, $"exit zone: fog came into view -> re-aiming [{moveKeys}] (dist={midFog.NearestDistance:F0})");
+                            }
+                        }
+
+                        using var beforeBmp = canTrackMiniMap
+                            ? await Task.Run(() => _miniMapScanner.CaptureMiniMapSnapshot(mmX, mmY, mmW, mmH))
+                            : null;
+
+                        // Hold movement key(s) gently for 1.5s
+                        string currentHoldKeys = moveKeys;
+                        await Task.Run(() => _action.HoldMoveKeys(currentHoldKeys, 1500));
+                        await DelayWhileScanningAsync(350);
+                        if (!_isScanning) break;
+
+                        // Dismiss any Event Popup that appeared immediately upon exiting onto the Global Map
+                        await DismissEventPopupIfPresentAsync();
+                        if (!_isScanning) break;
+
+                        // Check R7 Scan Text to see if character reached the Global Map (current zone name visible)
+                        if (!r7Bounds.IsEmpty && r7W > 4 && r7H > 4)
+                        {
+                            string r7Text = await _textScanner.ScanTextFromScreenAsync(r7X, r7Y, r7W, r7H);
+                            LastScannedText = r7Text;
+
+                            bool onGlobalMap = IsStrongholdText(r7Text, out _)
+                                            || IsPineThicketText(r7Text, out _)
+                                            || IsPineGroveText(r7Text, out _);
+
+                            if (onGlobalMap)
+                            {
+                                exitedToGlobalMap = true;
+                                _zoneFarmStartUtc = null;
+                                _terminalLog.Log(2, $"exit zone SUCCESS: detected \"{r7Text}\" on Global Map!");
+                                _terminalLog.Log(7, $"exit zone SUCCESS: detected \"{r7Text}\" -> handing off to next zone cycle!");
+                                break;
+                            }
+                        }
+
+                        // Track Mini Map to detect if character actually moved or hit an obstacle
+                        if (canTrackMiniMap && beforeBmp != null)
+                        {
+                            using var afterBmp = await Task.Run(() => _miniMapScanner.CaptureMiniMapSnapshot(mmX, mmY, mmW, mmH));
+                            if (afterBmp != null)
+                            {
+                                double moveScore = await Task.Run(() => _miniMapScanner.ComputeMiniMapChangeScore(beforeBmp, afterBmp));
+                                _terminalLog.Log(2, $"exit zone: [{currentHoldKeys}] {step}/{holdsPerDirection} | minimap move={moveScore:F1}");
+
+                                if (moveScore < stuckDiffThreshold)
+                                {
+                                    consecutiveStuck++;
+                                    if (consecutiveStuck >= 2)
+                                    {
+                                        recentlyStuckKeys.Add(currentHoldKeys);
+                                        _terminalLog.Log(2, $"exit zone: obstacle/stuck on [{currentHoldKeys}] (move={moveScore:F1}) -> switching direction early!");
+                                        break;
+                                    }
+                                }
+                                else
+                                {
+                                    consecutiveStuck = 0;
+                                    recentlyStuckKeys.Clear();
+
+                                    // While fog-guided and moving cleanly, re-aim toward latest nearest fog on each step
+                                    if (guidedByFog)
+                                    {
+                                        var updatedFog = await Task.Run(() => _miniMapScanner.DetectNearestFogDirection(afterBmp));
+                                        if (updatedFog.HasFog && !string.IsNullOrEmpty(updatedFog.Keys) && !recentlyStuckKeys.Contains(updatedFog.Keys))
+                                        {
+                                            moveKeys = updatedFog.Keys;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (exitedToGlobalMap)
+                    {
+                        _isExitingZone = false;
+                        _isImmediateZoneExit = false;
+                        // Trigger R7 Farm Cycle immediately to travel to the next zone
+                        var r7Region = _overlay.SubRegions.FirstOrDefault(r => r.Id == 7);
+                        if (r7Region != null && _isScanning)
+                        {
+                            _lastTextScanUtc = DateTime.MinValue;
+                            _ = ExecuteFarmCyclePipelineAsync(r7Region);
+                        }
+                        return;
+                    }
+
+                    if (_isScanning)
+                    {
+                        _terminalLog.Log(2, $"exit zone: still in zone after [{moveKeys}] -> re-scanning Mini Map fog / picking next direction...");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[ExitZone Error]: {ex.Message}");
+            }
+            finally
+            {
+                _action.ReleaseAllMovementKeys();
+                _isExitingZone = false;
+                _isImmediateZoneExit = false;
+                _exitZoneLock.Release();
+            }
         }
     }
 }

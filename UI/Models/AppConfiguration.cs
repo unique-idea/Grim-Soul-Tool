@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace UI.Models
 {
@@ -41,6 +41,7 @@ namespace UI.Models
         public int MaxHealthValue { get; set; } = 120;
         public int MaxEnergyValue { get; set; } = 100;
         public int EnemyThresholdPercent { get; set; } = 50;
+        public int MaxFarmMinutes { get; set; } = 5;
         public int HealCooldownMs { get; set; } = 1000;
         public int HealThresholdPercent { get; set; } = 40;
         public int HealthBarSplitPercent { get; set; } = 25;

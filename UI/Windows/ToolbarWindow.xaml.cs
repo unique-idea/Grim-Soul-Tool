@@ -50,6 +50,9 @@ namespace UI.Windows
         private double _lastNearestDeltaY = 0;
         private double _lastNearestDistance = 0;
         private int _stationaryScanCount = 0;
+        private DateTime? _stationarySinceUtc = null;
+        private const int StationaryRetryMinScans = 8;
+        private const double StationaryRetryMinSeconds = 8.0;
         private DateTime _lastFarmPressTime = DateTime.MinValue;
 
         // ─── Sub-Region Dedicated Pipeline Timers ────────────────────────
@@ -78,7 +81,7 @@ namespace UI.Windows
         /// while all other pipelines skip early without performing actions.
         /// Set to false to restore normal full automation.
         /// </summary>
-        public bool IsTestMode { get; set; } = true;
+        public bool IsTestMode { get; set; } = false;
         public bool IsInventoryTestLoop { get; set; } = false;
 
 
@@ -156,6 +159,7 @@ namespace UI.Windows
             _textScanner = textScanner ?? new TextScanner();
             _globalMapScanner = globalMapScanner ?? new GlobalMapScanner(_textScanner);
             _action = action ?? new Engine.Services.Implements.Action();
+            Engine.Services.Implements.Action.OnActionTriggered += OnActionTriggeredLog;
 
             // ─── Set Z-Order: Toolbar is stacked above Overlay ───────────────────
             try
@@ -392,6 +396,11 @@ namespace UI.Windows
             }
         }
 
+        private void OnActionTriggeredLog(int pipelineId, string actionLabel, string source)
+        {
+            _terminalLog.Log(pipelineId, $"[KEY] {actionLabel} - {source}");
+        }
+
         // ─── Timer Tick Handler: Tự động chạy mỗi _timerInterval ───────────
         private async void OnScanTimerTick(object? sender, EventArgs e)
         {
@@ -403,11 +412,12 @@ namespace UI.Windows
         private async Task ExecuteScanPipelineAsync()
         {
             if (IsTestMode) return;
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(0, "Main Region (MR)");
             try
             {
                 // 1. Kiểm tra Enemy trước: Nếu phát hiện quái -> Dừng farming, giữ phím F tấn công
                 bool hasEnemy = await CheckEnemyCombatPipelineAsync();
-                if (hasEnemy || _isEnergyBlocked)
+                if (hasEnemy || _isEnergyBlocked || _isInventoryCheckActive || _isExitingZone)
                 {
                     return;
                 }
@@ -603,10 +613,11 @@ namespace UI.Windows
             // Start Main MR pipeline timer
             _scanTimer.Start();
 
-            // Start each Sub-Region pipeline timer
-            foreach (var timer in _subRegionTimers.Values)
+            // Start each Sub-Region pipeline timer (except R8 HP Start, which starts ONLY while Chest/Inventory is open)
+            foreach (var kv in _subRegionTimers)
             {
-                timer.Start();
+                if (kv.Key == 8) continue;
+                kv.Value.Start();
             }
 
             _terminalLog.Log(0, "Scanning started. Pipelines active.");
@@ -634,9 +645,22 @@ namespace UI.Windows
 
         public void PauseScanning()
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(0, "Toolbar (Pause)");
             _isScanning = false;
             _isCombatActive = false;
+            _isInventoryCheckActive = false;
+            _stationaryScanCount = 0;
+            _stationarySinceUtc = null;
             _action.StopHoldingAttack();
+            _action.ReleaseAllMovementKeys();
+            _isInventoryUiOpen = false;
+            _isChestLootingActive = false;
+            _isEmergencyCombatInterrupt = false;
+            _isExitingZone = false;
+            _isImmediateZoneExit = false;
+            _zoneFarmStartUtc = null;
+            _inventoryCheckElapsedSec = 0.0;
+            _inventoryCheckLastTickUtc = null;
             BtnPause.Background = BrushActive;
             BtnStart.Background = BrushNormal;
 
@@ -658,6 +682,7 @@ namespace UI.Windows
 
         protected override void OnClosed(EventArgs e)
         {
+            Engine.Services.Implements.Action.OnActionTriggered -= OnActionTriggeredLog;
             SaveConfiguration();
 
             try
@@ -683,9 +708,22 @@ namespace UI.Windows
 
         private void StopAllTimers()
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(0, "Toolbar (Stop)");
             _isScanning = false;
             _isCombatActive = false;
+            _isInventoryCheckActive = false;
+            _stationaryScanCount = 0;
+            _stationarySinceUtc = null;
             _action.StopHoldingAttack();
+            _action.ReleaseAllMovementKeys();
+            _isInventoryUiOpen = false;
+            _isChestLootingActive = false;
+            _isEmergencyCombatInterrupt = false;
+            _isExitingZone = false;
+            _isImmediateZoneExit = false;
+            _zoneFarmStartUtc = null;
+            _inventoryCheckElapsedSec = 0.0;
+            _inventoryCheckLastTickUtc = null;
             _scanTimer.Stop();
             foreach (var timer in _subRegionTimers.Values)
             {
@@ -745,12 +783,19 @@ namespace UI.Windows
                 case 6:
                     await ExecuteChestPipelineAsync(region);
                     break;
+                case 8:
+                    await ExecuteHpStartPipelineAsync(region);
+                    break;
             }
         }
 
         // ─── R1: Healthbar Scan Pipeline (Text OCR & Health Object Model) ─
         private async Task ExecuteHealthBarPipelineAsync(SubRegion region)
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(1, "Region Healthbar");
+            // Pause Player HP scan while Inventory or Chest UI is open
+            if (IsContainerUiOpen) return;
+
             // Avoid overlapping OCR scans if the previous frame is still processing
             if (!await _healthBarLock.WaitAsync(0))
                 return;
@@ -824,7 +869,28 @@ namespace UI.Windows
 
         private async Task CheckMiniMapFarmingAsync(SubRegion? region = null)
         {
-            if (_isCombatActive || _isEnergyBlocked) return;
+            if (_isCombatActive || _isEnergyBlocked || _isInventoryCheckActive || _isExitingZone) return;
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(2, "Region Mini Map");
+
+            // Start zone farm timer automatically on first in-zone farming tick if not already running
+            if (!_zoneFarmStartUtc.HasValue)
+            {
+                _zoneFarmStartUtc = DateTime.UtcNow;
+                _terminalLog.Log(2, $"farm timer: started (max {GetConfiguredMaxFarmMinutes()}m)");
+            }
+
+            // If max zone farm duration reached -> exit current zone (W/A/S/D) to Global Map
+            if (HasExceededMaxZoneFarmTime())
+            {
+                await ExitCurrentZoneToGlobalMapAsync();
+                return;
+            }
+            TickInventoryCheckClock();
+            if (_inventoryCheckElapsedSec >= PeriodicInventoryCheckIntervalSeconds)
+            {
+                await RunPeriodicFarmingInventoryCheckAsync();
+                return;
+            }
             if (!await _miniMapLock.WaitAsync(0))
                 return;
 
@@ -854,13 +920,15 @@ namespace UI.Windows
                     if (!IsFarming)
                     {
                         IsFarming = true;
+                        _inventoryCheckLastTickUtc ??= DateTime.UtcNow;
                         isMoving = false;
                         _lastNearestDeltaX = nearest.DeltaX;
                         _lastNearestDeltaY = nearest.DeltaY;
                         _lastNearestDistance = nearest.DistanceFromCenter;
                         _stationaryScanCount = 0;
+                        _stationarySinceUtc = null;
 
-                        _ = Task.Run(() => _action.AutoFarm());
+                        _ = Task.Run(() => { using (Engine.Services.Implements.Action.BeginContext(2, "Region Mini Map (Start Farm)")) _action.AutoFarm(); });
                         actionLog = " | action: farm (press: P)";
                     }
                     else
@@ -871,18 +939,21 @@ namespace UI.Windows
                         bool isStationary = (diffX <= 2.0 && diffY <= 2.0);
                         isMoving = !isStationary;
 
-                        if (isStationary)
+                        if (isStationary && !_isInventoryCheckActive && !_isExitingZone && !_isCombatActive)
                         {
                             _stationaryScanCount++;
-                            if (_stationaryScanCount >= 3)
+                            _stationarySinceUtc ??= DateTime.UtcNow;
+                            double stationarySeconds = (DateTime.UtcNow - _stationarySinceUtc.Value).TotalSeconds;
+                            if (_stationaryScanCount >= StationaryRetryMinScans && stationarySeconds >= StationaryRetryMinSeconds)
                             {
                                 _stationaryScanCount = 0;
+                                _stationarySinceUtc = null;
                                 _lastNearestDeltaX = nearest.DeltaX;
                                 _lastNearestDeltaY = nearest.DeltaY;
                                 _lastNearestDistance = nearest.DistanceFromCenter;
 
-                                _ = Task.Run(() => _action.AutoFarm());
-                                actionLog = " | action: farm (press: P retry)";
+                                _ = Task.Run(() => { using (Engine.Services.Implements.Action.BeginContext(2, "Region Mini Map (Stationary Retry)")) _action.AutoFarm(); });
+                                actionLog = $" | action: farm (press: P retry after {stationarySeconds:F1}s stationary)";
                             }
                         }
                         else
@@ -891,12 +962,14 @@ namespace UI.Windows
                             _lastNearestDeltaY = nearest.DeltaY;
                             _lastNearestDistance = nearest.DistanceFromCenter;
                             _stationaryScanCount = 0;
+                            _stationarySinceUtc = null;
                         }
                     }
                 }
                 else
                 {
                     _stationaryScanCount = 0;
+                    _stationarySinceUtc = null;
                     isMoving = false;
 
                     _noResourceCount++;
@@ -906,7 +979,7 @@ namespace UI.Windows
                     {
                         IsFarming = false;
                         _lastFarmPressTime = DateTime.UtcNow;
-                        _ = Task.Run(() => _action.AutoFarm());
+                        _ = Task.Run(() => { using (Engine.Services.Implements.Action.BeginContext(2, "Region Mini Map (No Resource Stop)")) _action.AutoFarm(); });
 
 
                         actionLog = " | action: stop farm (press: P)";
@@ -933,6 +1006,7 @@ namespace UI.Windows
         // ─── R7: Scan Text Pipeline (OCR) ─────────────────────────────────
         private async Task ExecuteTextScanPipelineAsync(SubRegion region)
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(7, "Region Scan Text");
             if (!await _textScanLock.WaitAsync(0))
                 return;
 
@@ -1003,7 +1077,7 @@ namespace UI.Windows
     
 
                                 await DelayWhileScanningAsync(2000);
-                                if (!_isScanning) break;
+                                if (!_isScanning || _isEmergencyCombatInterrupt) break;
 
                                 string verifyText = await _textScanner.ScanTextFromScreenAsync(x, y, w, h);
                                 LastScannedText = verifyText;
@@ -1116,23 +1190,103 @@ namespace UI.Windows
 
         private async Task<bool> ProcessChestLootingAsync(int cX, int cY, int cW, int cH)
         {
-            int pass = 0;
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(6, "Region Chest (Loot)");
+            PauseInventoryCheckClock();
+            _isChestLootingActive = true;
+            try
+            {
+                bool looted = await ProcessChestLootingCoreAsync(cX, cY, cW, cH);
+                if (!_isEmergencyCombatInterrupt) await EnsureChestClosedAsync(cX, cY, cW, cH);
+                return looted;
+            }
+            finally
+            {
+                _isChestLootingActive = false;
+                ResumeInventoryCheckClock(); // Resume 30s countdown from where it paused (do NOT wipe accumulated time)
+                _isEmergencyCombatInterrupt = false;
+            }
+        }
+
+        /// <summary>
+        /// Repeatedly verifies that the Chest (R6) UI is closed, pressing [X] up to 6 times until confirmed CLOSED.
+        /// Returns true only when IsChestOpen returns false.
+        /// </summary>
+        private async Task<bool> EnsureChestClosedAsync(int cX, int cY, int cW, int cH)
+        {
+            if (cW <= 20 || cH <= 20) return true;
+
+            const int maxCloseAttempts = 6;
+            bool pressedAnyX = false;
+
+            for (int attempt = 1; attempt <= maxCloseAttempts && _isScanning; attempt++)
+            {
+                bool isOpen = await Task.Run(() => _chestScanner.IsChestOpen(cX, cY, cW, cH));
+                if (!isOpen)
+                {
+                    if (pressedAnyX)
+                    {
+                        _terminalLog.Log(6, "loot: chest confirmed CLOSED.");
+                    }
+                    return true;
+                }
+
+                pressedAnyX = true;
+                _terminalLog.Log(6, $"loot: chest still OPEN -> pressing [X] to close (attempt {attempt}/{maxCloseAttempts})");
+                await Task.Run(() => _action.PressX());
+                await DelayWhileScanningAsync(500);
+            }
+
+            bool finalClosed = !await Task.Run(() => _chestScanner.IsChestOpen(cX, cY, cW, cH));
+            if (finalClosed)
+            {
+                _terminalLog.Log(6, "loot: chest confirmed CLOSED.");
+            }
+            else
+            {
+                _terminalLog.Log(6, "loot: chest still OPEN after max [X] attempts!");
+            }
+            return finalClosed;
+        }
+
+        private async Task<bool> ProcessChestLootingCoreAsync(int cX, int cY, int cW, int cH)
+        {
             var allItems = ItemsRegistry.GetDefaultItems();
 
-            while (_isScanning && pass < 5)
+            // 1. Confirm chest is open, then press [C] once more (Take All) to loot everything possible BEFORE scanning
+            if (!_chestScanner.IsChestOpen(cX, cY, cW, cH))
+            {
+                _terminalLog.Log(6, "chest: CLOSED");
+                return false;
+            }
+
+            _terminalLog.Log(6, "chest: OPEN -> pressing [C] (Take All) to loot all before scanning remaining items...");
+            await Task.Run(() =>
+            {
+                using (Engine.Services.Implements.Action.BeginContext(6, "Region Chest (Take All)"))
+                    _action.PressC(ignoreBlock: true);
+            });
+            await DelayWhileScanningAsync(600);
+            if (!_isScanning || _isEmergencyCombatInterrupt) return false;
+
+            int pass = 0;
+            string? previousRemainingSignature = null;
+            int unchangedPasses = 0;
+
+            // 2. Scan remaining unlooted items and remove ALL of them (Click -> R -> O) until chest is empty
+            while (_isScanning && !_isEmergencyCombatInterrupt && pass < 5)
             {
                 pass++;
                 bool isOpen = _chestScanner.IsChestOpen(cX, cY, cW, cH);
                 _terminalLog.Log(6, isOpen ? "chest: OPEN" : "chest: CLOSED");
                 if (!isOpen)
                 {
-                    return false;
+                    return true;
                 }
 
                 var slots = _chestScanner.ScanChestSlots(cX, cY, cW, cH, allItems);
                 if (slots == null || slots.Count == 0)
                 {
-                    _terminalLog.Log(6, "chest summary: all 25 slots empty (no items to loot) -> closing chest (press: X)");
+                    _terminalLog.Log(6, "chest summary: all 25 slots empty -> closing chest (press: X)");
                     await Task.Delay(250);
                     _action.PressX();
                     await Task.Delay(350);
@@ -1142,30 +1296,41 @@ namespace UI.Windows
                 var found = slots.Where(s => s.HasItem && s.Item != null).ToList();
                 if (!found.Any())
                 {
-                    if (pass == 1)
-                    {
-                        _terminalLog.Log(6, "chest summary: all 25 slots empty (no items to loot) -> closing chest (press: X)");
-                    }
-                    else
-                    {
-                        _terminalLog.Log(6, "chest summary: all items looted/cleared, verified empty -> closing chest (press: X)");
-                    }
+                    _terminalLog.Log(6, pass == 1
+                        ? "chest summary: all 25 slots empty after [C] (Take All) -> closing chest (press: X)"
+                        : "chest summary: all remaining items removed, verified empty -> closing chest (press: X)");
                     await Task.Delay(250);
                     _action.PressX();
                     await Task.Delay(350);
                     return true;
                 }
 
+                // Safety guard: if the exact same slots remain after 2 full removal passes, stop to prevent infinite remove loop
+                string remainingSignature = string.Join(",", found.Select(s => $"{s.Row}x{s.Col}"));
+                if (remainingSignature == previousRemainingSignature)
+                {
+                    unchangedPasses++;
+                    if (unchangedPasses >= 2)
+                    {
+                        _terminalLog.Log(6, $"chest: remaining slots unchanged ({remainingSignature}) after retries -> stopping remove & closing chest (press: X)");
+                        break;
+                    }
+                }
+                else
+                {
+                    previousRemainingSignature = remainingSignature;
+                    unchangedPasses = 0;
+                }
+
                 // Log danh sÃ¡ch cÃ¡c item quÃ©t Ä‘Æ°á»£c trong lÆ°á»£t nÃ y
                 string itemsStr = string.Join(", ", found.Select(s => $"{s.Row + 1}x{s.Col + 1}: {s.ItemDisplayName}"));
-                int emptyCount = slots.Count - found.Count;
-                //_terminalLog.Log(6, $"{itemsStr} ... {emptyCount} slots empty (pass {pass})");
+                _terminalLog.Log(6, $"chest remaining after [C] (pass {pass}): {itemsStr} -> removing all ({found.Count} slots)");
 
-                var selectedItems = _itemList.GetSelectedItems();
+
 
                 for (int i = 0; i < found.Count; i++)
                 {
-                    if (!_isScanning) break;
+                    if (!_isScanning || _isEmergencyCombatInterrupt) break;
 
                     var s = found[i];
 
@@ -1175,25 +1340,17 @@ namespace UI.Windows
                     int centerX = (int)Math.Round(cX + (s.Col + 0.5) * cellW);
                     int centerY = (int)Math.Round(cY + (s.Row + 0.5) * cellH);
 
-                    bool isEnabled = selectedItems.Any(sel => sel.Name == s.Item.Name || (!string.IsNullOrEmpty(sel.DisplayName) && sel.DisplayName == s.Item.DisplayName));
+                    _terminalLog.Log(6, $"Slot {s.Row + 1}x{s.Col + 1}: {s.ItemDisplayName} (Not looted) -> Removing (Click -> R -> O)");
+                    _action.ClickAt(centerX, centerY);
+                    await DelayWhileScanningAsync(250);
+                    if (!_isScanning || _isEmergencyCombatInterrupt) break;
 
-                    if (isEnabled)
-                    {
-                        _terminalLog.Log(6, $"Slot {s.Row + 1}x{s.Col + 1}: {s.ItemDisplayName} (Enabled) -> Double-click to loot");
-                        _action.DoubleClickAt(centerX, centerY);
-                        await Task.Delay(350);
-                    }
-                    else
-                    {
-                        _terminalLog.Log(6, $"Slot {s.Row + 1}x{s.Col + 1}: {s.ItemDisplayName} (Disabled) -> Selected, pressed R. Pausing loot until [O] is pressed...");
-                        _action.ClickAt(centerX, centerY);
-                        await Task.Delay(250);
-                        _action.PressR();
-                        await Task.Delay(500);
-                        _action.PressO();
+                    _action.PressR();
+                    await DelayWhileScanningAsync(450);
+                    if (!_isScanning || _isEmergencyCombatInterrupt) break;
 
-                        await Task.Delay(700);
-                    }
+                    _action.PressO();
+                    await DelayWhileScanningAsync(600);
 
                     // Khi loot/xá»­ lÃ½ tá»›i Ã´ cuá»‘i cÃ¹ng, thÃ´ng bÃ¡o chuáº©n bá»‹ quÃ©t láº¡i Ä‘á»ƒ Ä‘áº£m báº£o Ä‘Ã£ láº¥y háº¿t
                     if (i == found.Count - 1)
@@ -1223,8 +1380,12 @@ namespace UI.Windows
             await CheckEnemyCombatPipelineAsync(region);
         }
 
-        private async Task<bool> CheckEnemyCombatPipelineAsync(SubRegion? enemyRegion = null)
+        private async Task<bool> CheckEnemyCombatPipelineAsync(SubRegion? enemyRegion = null, bool forceEngageCombat = false, bool resumeFarmingAfter = false)
         {
+            using var actionCtx = Engine.Services.Implements.Action.BeginContext(5, forceEngageCombat ? "Region Enemy Bar (HP Start Emergency)" : "Region Enemy Bar (Combat)");
+            // Pause Enemy Bar scan while Inventory/Chest UI is open or during immediate Skull-2 fog exit
+            if (IsContainerUiOpen || _isImmediateZoneExit) return false;
+
             if (!await _enemyLock.WaitAsync(0))
                 return false;
 
@@ -1258,6 +1419,7 @@ namespace UI.Windows
 
                 // If energy bar detected text number -> Block C and Block P (F is unblocked)
                 bool hasEnergyNumber = (info.CurrentEnergy >= 0);
+                if (hasEnergyNumber) { _zoneFarmStartUtc = null; _inventoryCheckElapsedSec = 0.0; _inventoryCheckLastTickUtc = null; }
                 _isEnergyBlocked = hasEnergyNumber;
                 Engine.Services.Implements.Action.BlockC = hasEnergyNumber;
                 Engine.Services.Implements.Action.BlockAutoFarm = hasEnergyNumber;
@@ -1268,58 +1430,14 @@ namespace UI.Windows
                     _terminalLog.Log(2, $"farming: {IsFarming} | moving: false | resource found: false");
                 }
 
-                info.HasEnemy = info.EnemyHpPercentage >= enemyRegion.EnemyThresholdPercent;
+                info.HasEnemy = info.EnemyHpPercentage >= 4.5;
 
-                if (info.HasEnemy)
+                if (info.HasEnemy || forceEngageCombat)
                 {
                     // Priority: hold F attack until enemy is defeated (F is never blocked)
-                    bool wasFarming = IsFarming;
+                    bool wasFarming = IsFarming || resumeFarmingAfter;
                     IsFarming = false;
                     _isCombatActive = true; // Pause/stop current scan pipeline throughout combat and looting
-
-                    while (_isScanning)
-                    {
-                        _action.StartHoldingAttack();
-                        _terminalLog.Log(5, $"enemy: true (hp: {info.EnemyHpPercentage:F0}%) | energy: {energyDisplay} | action: attack (holding F)");
-
-                        while (_isScanning)
-                        {
-                            await Task.Delay(200);
-
-                            bool enemyStillPresent = _enemyScanner.CheckEnemyRedBarFromScreen(enemyX, enemyY, enemyW, enemyH);
-                            if (!enemyStillPresent)
-                            {
-                                break;
-                            }
-                        }
-
-                        _action.StopHoldingAttack();
-                        _terminalLog.Log(5, $"enemy: false | energy: {energyDisplay}");
-
-                        // Stop current scan pipeline for about 2s before pressing C
-                        // While waiting ~2s, verify no more enemies appear (if any appear, re-engage attack)
-                        bool moreEnemies = false;
-                        for (int i = 0; i < 10 && _isScanning; i++) // 10 * 200ms = 2000ms (2s)
-                        {
-                            await Task.Delay(200);
-                            if (_enemyScanner.CheckEnemyRedBarFromScreen(enemyX, enemyY, enemyW, enemyH))
-                            {
-                                moreEnemies = true;
-                                info.EnemyHpPercentage = 50;
-                                break;
-                            }
-                        }
-
-                        if (!moreEnemies)
-                        {
-                            break;
-                        }
-                    }
-
-                    // Looting sequence:
-                    // After defeated enemy and waiting 2s safe, press C for looting.
-                    _terminalLog.Log(6, "loot: pressing C");
-                    _action.PressC(ignoreBlock: true);
 
                     Rect chestBounds = _overlay.GetSubRegionScreenBounds(6);
                     int cX = (int)Math.Round(chestBounds.X);
@@ -1327,57 +1445,201 @@ namespace UI.Windows
                     int cW = (int)Math.Round(chestBounds.Width);
                     int cH = (int)Math.Round(chestBounds.Height);
 
-                    bool chestOpened = false;
-
-                    // Wait until chest returns actual value (up to 10s timeout, retrying C every 1.5s if character was walking)
-                    DateTime lootStartTime = DateTime.UtcNow;
-                    int cRetryCount = 0;
-
-                    while (_isScanning && (DateTime.UtcNow - lootStartTime).TotalSeconds < 10)
+                    bool needCombatCycle = true;
+                    while (_isScanning && needCombatCycle)
                     {
-                        await Task.Delay(250);
+                        needCombatCycle = false;
 
-                        if (cW > 20 && cH > 20 && _chestScanner.IsChestOpen(cX, cY, cW, cH))
+                        // 1. Combat loop: spam [F] continuously until enemy red bar disappears, then wait 2s to ensure no more enemies appear
+                        // Includes anti-stuck escape: if attacking too long (bar unchanged >= 10s after 12s, or >= 18s continuous),
+                        // hold a random W/A/S/D direction to reposition away from any false-positive red background object.
+                        bool abortedByStuckEscape = false;
+                        int stuckEscapeCount = 0;
+                        char lastEscapeDir = '\0';
+                        char[] escapeDirections = { 'W', 'A', 'S', 'D' };
+
+                        while (_isScanning)
                         {
-                            chestOpened = true;
-                            _terminalLog.Log(6, "loot: chest opened");
-                            break;
+                            _terminalLog.Log(5, $"enemy: true (hp: {info.EnemyHpPercentage:F0}%) | energy: {energyDisplay} | action: attack (spamming F)");
+
+                            DateTime attackStartUtc = DateTime.UtcNow;
+                            DateTime lastBarChangeUtc = attackStartUtc;
+                            double lastObservedBarPct = info.EnemyHpPercentage;
+
+                            while (_isScanning)
+                            {
+                                await Task.Run(() => _action.PressAttack());
+                                await DelayWhileScanningAsync(120);
+                                if (!_isScanning) break;
+
+                                double currentBarPct = _enemyScanner.MeasureEnemyRedBarPercentageFromScreen(enemyX, enemyY, enemyW, enemyH);
+                                bool enemyStillPresent = currentBarPct >= 4.5 || _enemyScanner.CheckEnemyRedBarFromScreen(enemyX, enemyY, enemyW, enemyH);
+                                if (!enemyStillPresent)
+                                {
+                                    break;
+                                }
+
+                                if (Math.Abs(currentBarPct - lastObservedBarPct) > 2.5)
+                                {
+                                    lastObservedBarPct = currentBarPct;
+                                    lastBarChangeUtc = DateTime.UtcNow;
+                                }
+
+                                double attackElapsedSec = (DateTime.UtcNow - attackStartUtc).TotalSeconds;
+                                double barStagnantSec = (DateTime.UtcNow - lastBarChangeUtc).TotalSeconds;
+                                bool attackTimedOut = (attackElapsedSec >= 12.0 && barStagnantSec >= 10.0) || attackElapsedSec >= 18.0;
+
+                                if (attackTimedOut)
+                                {
+                                    stuckEscapeCount++;
+                                    var escapeCandidates = escapeDirections.Where(d => d != lastEscapeDir).ToArray();
+                                    char escapeDir = escapeCandidates[_exitRng.Next(escapeCandidates.Length)];
+                                    lastEscapeDir = escapeDir;
+
+                                    _terminalLog.Log(5, $"combat: attacked too long ({attackElapsedSec:F1}s, stagnant {barStagnantSec:F1}s) -> moving away [{escapeDir}] to escape false red area!");
+                                    await Task.Run(() =>
+                                    {
+                                        using (Engine.Services.Implements.Action.BeginContext(5, "Region Enemy Bar (Attack Timeout Escape)"))
+                                            _action.HoldMoveKey(escapeDir, 1500);
+                                    });
+                                    await DelayWhileScanningAsync(300);
+                                    if (!_isScanning) break;
+
+                                    bool stillPresentAfterMove = _enemyScanner.CheckEnemyRedBarFromScreen(enemyX, enemyY, enemyW, enemyH);
+                                    if (!stillPresentAfterMove || stuckEscapeCount >= 2)
+                                    {
+                                        abortedByStuckEscape = true;
+                                        _terminalLog.Log(5, !stillPresentAfterMove
+                                            ? "combat: red bar cleared after moving away -> was false positive, exiting combat!"
+                                            : "combat: max attack timeout escapes reached -> exiting combat!");
+                                        break;
+                                    }
+
+                                    // Real enemy still present -> reset timers & continue fighting
+                                    attackStartUtc = DateTime.UtcNow;
+                                    lastBarChangeUtc = attackStartUtc;
+                                    lastObservedBarPct = _enemyScanner.MeasureEnemyRedBarPercentageFromScreen(enemyX, enemyY, enemyW, enemyH);
+                                }
+                            }
+
+                            if (abortedByStuckEscape)
+                            {
+                                break;
+                            }
+
+                            _terminalLog.Log(5, $"enemy: false | energy: {energyDisplay}");
+
+                            // Wait ~2s after kill to verify no more enemies appear before looting
+                            bool moreEnemies = false;
+                            for (int i = 0; i < 10 && _isScanning; i++) // 10 * 200ms = 2000ms (2s)
+                            {
+                                await Task.Delay(200);
+                                double nextBarPct = _enemyScanner.MeasureEnemyRedBarPercentageFromScreen(enemyX, enemyY, enemyW, enemyH);
+                                if (nextBarPct >= 4.5 || _enemyScanner.CheckEnemyRedBarFromScreen(enemyX, enemyY, enemyW, enemyH))
+                                {
+                                    moreEnemies = true;
+                                    info.EnemyHpPercentage = nextBarPct > 0 ? nextBarPct : 20.0;
+                                    break;
+                                }
+                            }
+
+                            if (!moreEnemies)
+                            {
+                                break;
+                            }
                         }
 
-                        if ((DateTime.UtcNow - lootStartTime).TotalMilliseconds >= (cRetryCount + 1) * 1500 && cRetryCount < 3)
+                        // 2. Multi-corpse Looting loop:
+                        // Spam [C] up to 3 times; whenever a chest opens, loot & close it, then repeat pressing [C] up to 3 times
+                        // to open all nearby corpses until 3 [C] presses open NO chest (or R8 HP Start emergency combat triggers).
+                        int chestsLootedCount = 0;
+                        while (_isScanning && !_isEmergencyCombatInterrupt && !abortedByStuckEscape)
                         {
-                            cRetryCount++;
-                            _terminalLog.Log(6, $"loot: chest not yet opened, pressing C again (retry {cRetryCount})...");
-                            _action.PressC(ignoreBlock: true);
+                            bool chestOpened = false;
+                            const int maxLootCPresses = 3;
+
+                            for (int attempt = 1; attempt <= maxLootCPresses && _isScanning && !_isEmergencyCombatInterrupt; attempt++)
+                            {
+                                _terminalLog.Log(6, $"loot: pressing C ({attempt}/{maxLootCPresses})");
+                                await Task.Run(() => { using (Engine.Services.Implements.Action.BeginContext(5, "Region Enemy Bar (Open Corpse)")) _action.PressC(ignoreBlock: true); });
+
+                                // Short pause (~880ms) polling every 220ms so Chest opening is caught immediately
+                                for (int w = 0; w < 4 && _isScanning && !_isEmergencyCombatInterrupt; w++)
+                                {
+                                    await Task.Delay(220);
+                                    if (cW > 20 && cH > 20 && _chestScanner.IsChestOpen(cX, cY, cW, cH))
+                                    {
+                                        chestOpened = true;
+                                        _terminalLog.Log(6, $"loot: chest #{chestsLootedCount + 1} opened");
+                                        break;
+                                    }
+                                }
+
+                                if (chestOpened)
+                                {
+                                    break;
+                                }
+                            }
+
+                            if (!chestOpened)
+                            {
+                                _terminalLog.Log(6, chestsLootedCount > 0
+                                    ? $"loot: no more chests nearby after 3 [C] presses (looted {chestsLootedCount}) -> done looting"
+                                    : "loot: no chest after 3 [C] presses -> returning to farm");
+                                break;
+                            }
+
+                            chestsLootedCount++;
+                            await ProcessChestLootingAsync(cX, cY, cW, cH);
+                            await Task.Delay(250);
+
+                            if (_isEmergencyCombatInterrupt)
+                            {
+                                break;
+                            }
+
+                            // Strictly verify chest is CLOSED before pressing C again for the next nearby corpse
+                            await EnsureChestClosedAsync(cX, cY, cW, cH);
+                            await Task.Delay(250);
+                        }
+
+                        // If R8 (HP Start) triggered an emergency interrupt during chest looting:
+                        // ensure chest is closed, clear interrupt flag, and re-enter combat immediately!
+                        if (_isEmergencyCombatInterrupt && _isScanning)
+                        {
+                            await EnsureChestClosedAsync(cX, cY, cW, cH);
+                            _isEmergencyCombatInterrupt = false;
+                            info.EnemyHpPercentage = Math.Max(20.0, _enemyScanner.MeasureEnemyRedBarPercentageFromScreen(enemyX, enemyY, enemyW, enemyH));
+                            _terminalLog.Log(5, "combat: re-engaging enemy after HP Start emergency interrupt!");
+                            needCombatCycle = true;
                         }
                     }
 
-                    if (chestOpened)
-                    {
-                        await ProcessChestLootingAsync(cX, cY, cW, cH);
-                        await Task.Delay(400);
-
-                        // Ensure chest is closed if still open
-                        if (_chestScanner.IsChestOpen(cX, cY, cW, cH))
-                        {
-                            _terminalLog.Log(6, "loot: closing chest (press: X)");
-                            _action.PressX();
-                            await Task.Delay(400);
-                        }
-                    }
-                    else
-                    {
-                        _terminalLog.Log(6, "loot: chest did not open (timeout)");
-                    }
-
-                    _isCombatActive = false; // Scan pipeline resumes now
+                    _isCombatActive = false;
+                    _isInventoryCheckActive = false;
+            _stationaryScanCount = 0;
+            _stationarySinceUtc = null; // Scan pipeline resumes now
+                    ResumeInventoryCheckClock(); // Resume 30s countdown cleanly after combat/chest closes (do NOT reset to 0)
 
                     // Then press P again to auto farm if was farming before enemy combat and AutoFarm is not blocked
-                    if (wasFarming && !Engine.Services.Implements.Action.BlockAutoFarm)
+                    // Strictly ensure chest is CLOSED before pressing P to resume Auto-Farm
+                    Rect verifyChestBounds = _overlay.GetSubRegionScreenBounds(6);
+                    bool chestStillOpen = !verifyChestBounds.IsEmpty && verifyChestBounds.Width > 20 && verifyChestBounds.Height > 20
+                        && !await EnsureChestClosedAsync(
+                            (int)Math.Round(verifyChestBounds.X), (int)Math.Round(verifyChestBounds.Y),
+                            (int)Math.Round(verifyChestBounds.Width), (int)Math.Round(verifyChestBounds.Height));
+
+                    if (chestStillOpen)
+                    {
+                        _terminalLog.Log(6, "loot: chest is still OPEN -> NOT pressing P yet.");
+                    }
+
+                    if (wasFarming && !chestStillOpen && !Engine.Services.Implements.Action.BlockAutoFarm)
                     {
                         await Task.Delay(250);
                         IsFarming = true;
-                        _ = Task.Run(() => _action.AutoFarm());
+                        _inventoryCheckLastTickUtc ??= DateTime.UtcNow;
+                        _ = Task.Run(() => { using (Engine.Services.Implements.Action.BeginContext(5, "Region Enemy Bar (Resume Farm)")) _action.AutoFarm(); });
                         _terminalLog.Log(2, $"farming: {IsFarming} | moving: false | resource found: true | action: farm (press: P)");
                     }
 
@@ -1401,6 +1663,9 @@ namespace UI.Windows
                 Debug.WriteLine($"[Enemy Pipeline Error]: {ex.Message}");
                 _action.StopHoldingAttack();
                 _isCombatActive = false;
+            _isInventoryCheckActive = false;
+            _stationaryScanCount = 0;
+            _stationarySinceUtc = null;
                 return false;
             }
             finally

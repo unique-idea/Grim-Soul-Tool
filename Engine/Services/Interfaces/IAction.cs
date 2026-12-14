@@ -44,11 +44,16 @@ namespace Engine.Services.Interfaces
         void PressO();
         void PressY();
         void Press1();
+        void Press5();
+        void Press6();
         void Press7();
         void Press8();
         void Press9();
         void PressW();
         void PressA();
+        void HoldMoveKey(char directionKey, int durationMs);
+        void HoldMoveKeys(string directionKeys, int durationMs);
+        void ReleaseAllMovementKeys();
 
         /// <summary>
         /// Bật chế độ tự động farm / nhặt tài nguyên bằng phím A (Auto Farm).

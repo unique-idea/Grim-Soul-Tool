@@ -285,6 +285,8 @@ namespace Engine.Services.Implements
                 }
             }
 
+            bool hasLeftDurabilityBar = HasLeftDurabilityBar(bytes, data.Stride, w, h);
+            bool hasRealItemContent = HasRealItemVisualContent(bytes, data.Stride, w, h);
             if (slotPixels.Any())
             {
                 // Tạm tắt log màu Top 15 để tối ưu tốc độ quét (bỏ comment dòng dưới khi cần lấy bảng màu mới)
@@ -316,13 +318,20 @@ namespace Engine.Services.Implements
                     }
                 }
 
-                if (bestItem != null && maxMatchedScore >= 500.0)
+                // Any item with a left-edge durability bar (worn armor/weapons) that is NOT a Tool -> force to Unknown (disabled/remove)
+                if (hasLeftDurabilityBar && hasRealItemContent && (bestItem == null || bestItem.Type != ItemType.Tool))
+                {
+                    result.HasItem = true;
+                    result.Item = unknownItem ?? new Item { Name = ItemName.Unknown, Type = ItemType.Unknown, DisplayName = "Unknown", EnabledByDefault = false };
+                    Debug.WriteLine($"[Slot ({row + 1}x{col + 1})] Durability bar detected -> forced Unknown (was: {bestItem?.DisplayName ?? "none"})");
+                }
+                else if (bestItem != null && maxMatchedScore >= 500.0)
                 {
                     result.HasItem = true;
                     result.Item = bestItem;
                     Debug.WriteLine($"[Slot ({row + 1}x{col + 1})] Selected: {bestItem.DisplayName} | Score: {maxMatchedScore:F1}");
                 }
-                else if (unknownItem != null)
+                else if (unknownItem != null && hasRealItemContent)
                 {
                     double unknownScore = CalculateSlotScore(slotPixels, unknownItem);
                     if (unknownScore >= 500.0)
@@ -339,6 +348,154 @@ namespace Engine.Services.Implements
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Detects the vertical durability bar on the left edge (x: 2%..16%, y: 8%..92%) of worn/damaged equipment slots
+        /// (boots, quilted shirts, trousers, helmets, weapons). Stackable resources/consumables/specials NEVER have this bar.
+        /// </summary>
+        /// <summary>
+        /// Verifies that the strict interior core of a slot (20%..80%, excluding bottom-right quantity corner)
+        /// actually contains a drawn item icon (sharp local edges + dark ink outline / vivid chroma / bright highlight),
+        /// rejecting empty active slots (RGB ~39..46), empty locked/inactive slots (RGB ~49..76), and smooth selection glows.
+        /// </summary>
+        public static bool HasRealItemVisualContent(byte[] bytes, int stride, int w, int h)
+        {
+            if (w < 20 || h < 20) return false;
+
+            int xStart = Math.Max(1, (int)(w * 0.20));
+            int xEnd = Math.Min(w - 2, (int)(w * 0.80));
+            int yStart = Math.Max(1, (int)(h * 0.20));
+            int yEnd = Math.Min(h - 2, (int)(h * 0.80));
+            int qtyStartX = (int)(w * 0.58);
+            int qtyStartY = (int)(h * 0.58);
+
+            int darkOutline = 0;
+            int vividChroma = 0;
+            int brightHighlight = 0;
+            int strongEdges = 0;
+            int nonNeutralBg = 0;
+
+            for (int y = yStart; y < yEnd; y++)
+            {
+                int rowOffset = y * stride;
+                int nextRowOffset = (y + 1) * stride;
+                for (int x = xStart; x < xEnd; x++)
+                {
+                    if (x >= qtyStartX && y >= qtyStartY) continue;
+
+                    int px = rowOffset + (x * 4);
+                    byte b = bytes[px];
+                    byte g = bytes[px + 1];
+                    byte r = bytes[px + 2];
+
+                    int maxC = Math.Max(r, Math.Max(g, b));
+                    int minC = Math.Min(r, Math.Min(g, b));
+                    int diff = maxC - minC;
+
+                    // Reject neutral empty/locked slot gray background (RGB 32..76, low chroma)
+                    bool isNeutralSlotBg = (minC >= 32 && maxC <= 76 && diff <= 10);
+                    if (!isNeutralSlotBg)
+                    {
+                        nonNeutralBg++;
+                    }
+
+                    // Grim Soul icons have crisp dark ink outlines (RGB <= 24)
+                    if (maxC <= 24) darkOutline++;
+                    if (diff >= 18 && maxC >= 45) vividChroma++;
+                    if (maxC >= 100) brightHighlight++;
+
+                    // Measure sharp local icon edge contrast (empty/locked/glowing slots have ~0 sharp interior edges)
+                    int pxR = rowOffset + ((x + 1) * 4);
+                    int pxD = nextRowOffset + (x * 4);
+                    int luma = (r + g + b) / 3;
+                    int lumaR = (bytes[pxR + 2] + bytes[pxR + 1] + bytes[pxR]) / 3;
+                    int lumaD = (bytes[pxD + 2] + bytes[pxD + 1] + bytes[pxD]) / 3;
+                    if (Math.Abs(luma - lumaR) + Math.Abs(luma - lumaD) >= 22)
+                    {
+                        strongEdges++;
+                    }
+                }
+            }
+
+            return strongEdges >= 45
+                && nonNeutralBg >= 120
+                && (darkOutline >= 25 || vividChroma >= 45 || brightHighlight >= 60);
+        }
+
+        public static bool HasLeftDurabilityBar(byte[] bytes, int stride, int w, int h)
+        {
+            if (w < 24 || h < 24) return false;
+
+            int xStart = Math.Max(1, (int)(w * 0.02));
+            int xEnd = Math.Min(w - 2, (int)(w * 0.16));
+            int yStart = Math.Max(2, (int)(h * 0.08));
+            int yEnd = Math.Min(h - 2, (int)(h * 0.92));
+            int spanH = Math.Max(1, yEnd - yStart);
+            int minTotalRows = (int)(spanH * 0.72);
+            int minLongestRun = (int)(spanH * 0.65);
+            int minFillRows = Math.Max(4, (int)(spanH * 0.05));
+
+            int consecutiveBarCols = 0;
+
+            for (int x = xStart; x <= xEnd; x++)
+            {
+                int trackRows = 0;
+                int fillRows = 0;
+                int longestRun = 0;
+                int currentRun = 0;
+
+                for (int y = yStart; y < yEnd; y++)
+                {
+                    int px = y * stride + (x * 4);
+                    byte b = bytes[px];
+                    byte g = bytes[px + 1];
+                    byte r = bytes[px + 2];
+
+                    int maxDiff = Math.Max(Math.Abs(r - g), Math.Max(Math.Abs(g - b), Math.Abs(r - b)));
+
+                    // Empty gray durability track (normal RGB ~73..75 or warm-tinted ~110..155 when slot is selected)
+                    bool isGrayTrack = r >= 65 && r <= 165 && g >= 65 && g <= 165 && b >= 58 && b <= 160 && maxDiff <= 24 && r >= b - 5;
+                    // Filled durability bar (red/coral low, orange/yellow mid, green high)
+                    bool isRedFill = r >= 155 && (r - g) >= 45 && (r - b) >= 55 && b <= 125;
+                    bool isYellowFill = r >= 155 && g >= 105 && b <= 95 && (r - b) >= 65;
+                    bool isGreenFill = g >= 115 && (g - r) >= 20 && (g - b) >= 25;
+
+                    if (isGrayTrack)
+                    {
+                        trackRows++;
+                        currentRun++;
+                        if (currentRun > longestRun) longestRun = currentRun;
+                    }
+                    else if (isRedFill || isYellowFill || isGreenFill)
+                    {
+                        fillRows++;
+                        currentRun++;
+                        if (currentRun > longestRun) longestRun = currentRun;
+                    }
+                    else
+                    {
+                        currentRun = 0;
+                    }
+                }
+
+                bool colIsBar = (trackRows + fillRows) >= minTotalRows
+                             && longestRun >= minLongestRun
+                             && fillRows >= minFillRows;
+
+                if (colIsBar)
+                {
+                    consecutiveBarCols++;
+                    if (consecutiveBarCols >= 2)
+                        return true;
+                }
+                else
+                {
+                    consecutiveBarCols = 0;
+                }
+            }
+
+            return false;
         }
 
         private int TryReadQuantity(Bitmap slotBmp)

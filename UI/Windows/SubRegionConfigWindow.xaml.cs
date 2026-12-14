@@ -122,6 +122,7 @@ namespace UI.Windows
 
         private void BtnTabR6_Click(object sender, RoutedEventArgs e) => SelectRegion(6);
         private void BtnTabR7_Click(object sender, RoutedEventArgs e) => SelectRegion(7);
+        private void BtnTabR8_Click(object sender, RoutedEventArgs e) => SelectRegion(8);
 
 
 
@@ -171,6 +172,8 @@ namespace UI.Windows
 
             BtnTabR7.Background = id == 7 ? new SolidColorBrush(Color.FromArgb(70, 179, 136, 255)) : BrushNormalTabBg;
             BtnTabR7.BorderBrush = id == 7 ? new SolidColorBrush(Color.FromRgb(179, 136, 255)) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+            BtnTabR8.Background = id == 8 ? new SolidColorBrush(Color.FromArgb(70, 255, 64, 129)) : BrushNormalTabBg;
+            BtnTabR8.BorderBrush = id == 8 ? new SolidColorBrush(Color.FromRgb(255, 64, 129)) : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
 
 
 
@@ -382,8 +385,7 @@ namespace UI.Windows
 
 
 
-            // Max HP setting (only visible for Healthbar R1)
-
+            // Max HP setting (only visible for Healthbar R1; HP Start R8 uses R1's Max HP)
             if (region.Id == 1)
 
             {
@@ -404,9 +406,8 @@ namespace UI.Windows
 
 
 
-            // Heal Threshold % setting (only visible for Healthbar R1)
-
-            if (region.Id == 1)
+            // Heal / Alert Threshold % setting (visible for Healthbar R1 and HP Start R8)
+            if (region.Id == 1 || region.Id == 8)
 
             {
 
@@ -491,6 +492,8 @@ namespace UI.Windows
                 // Mini Map (R2) has linked square grid (10x10 -> 15x15 -> ... -> 30x30)
 
                 MiniMapGridConfigBorder.Visibility = Visibility.Visible;
+                MaxFarmTimeConfigBorder.Visibility = Visibility.Visible;
+                TxtMaxFarmTime.Text = region.MaxFarmMinutes.ToString();
 
                 GridConfigBorder.Visibility = Visibility.Collapsed;
 
@@ -509,6 +512,7 @@ namespace UI.Windows
             {
 
                 MiniMapGridConfigBorder.Visibility = Visibility.Collapsed;
+                MaxFarmTimeConfigBorder.Visibility = Visibility.Collapsed;
 
                 GridConfigBorder.Visibility = Visibility.Visible;
 
@@ -527,6 +531,7 @@ namespace UI.Windows
             {
 
                 MiniMapGridConfigBorder.Visibility = Visibility.Collapsed;
+                MaxFarmTimeConfigBorder.Visibility = Visibility.Collapsed;
 
                 GridConfigBorder.Visibility = Visibility.Collapsed;
 
@@ -551,6 +556,8 @@ namespace UI.Windows
                     TxtFixedNotice.Text = "Chest · Fixed 5 Rows × 5 Columns";
                 else if (region.Id == 7)
                     TxtFixedNotice.Text = "Scan Text · Single OCR Rectangle (No grid)";
+                else if (region.Id == 8)
+                    TxtFixedNotice.Text = $"HP Start · OCR Text only (Inventory only, Max HP from R1, Abort < {region.HealThresholdPercent}%)";
 
             }
 
@@ -648,6 +655,7 @@ namespace UI.Windows
 
                 else if (r.Id == 6) TxtOverviewR6.Text = status;
                 else if (r.Id == 7) TxtOverviewR7.Text = status;
+                else if (r.Id == 8) TxtOverviewR8.Text = status;
 
             }
 
@@ -1585,6 +1593,45 @@ namespace UI.Windows
 
 
 
+        // ─── Max Zone Farm Time (R2 Mini Map) ─────────────────────────────
+        private void BtnIncMaxFarmTime_Click(object sender, RoutedEventArgs e)
+        {
+            var region = CurrentRegion;
+            if (region == null || region.Id != 2) return;
+            region.MaxFarmMinutes = Math.Min(60, region.MaxFarmMinutes + 1);
+            TxtMaxFarmTime.Text = region.MaxFarmMinutes.ToString();
+        }
+
+        private void BtnDecMaxFarmTime_Click(object sender, RoutedEventArgs e)
+        {
+            var region = CurrentRegion;
+            if (region == null || region.Id != 2) return;
+            region.MaxFarmMinutes = Math.Max(1, region.MaxFarmMinutes - 1);
+            TxtMaxFarmTime.Text = region.MaxFarmMinutes.ToString();
+        }
+
+        private void TxtMaxFarmTime_LostFocus(object sender, RoutedEventArgs e) => ApplyTypedMaxFarmTime();
+
+        private void TxtMaxFarmTime_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter)
+            {
+                ApplyTypedMaxFarmTime();
+                Keyboard.ClearFocus();
+            }
+        }
+
+        private void ApplyTypedMaxFarmTime()
+        {
+            var region = CurrentRegion;
+            if (region == null || region.Id != 2) return;
+            if (int.TryParse(TxtMaxFarmTime.Text.Trim(), out int val))
+            {
+                region.MaxFarmMinutes = Math.Clamp(val, 1, 60);
+            }
+            TxtMaxFarmTime.Text = region.MaxFarmMinutes.ToString();
+        }
+
         // ─── Quick Alignment Tools ────────────────────────────────────────
 
         private void BtnCenterRegion_Click(object sender, RoutedEventArgs e)
@@ -1672,6 +1719,10 @@ namespace UI.Windows
             else if (region.Id == 7)
             {
                 region.Width = 220; region.Height = 48; region.Rows = 1; region.Columns = 1;
+            }
+            else if (region.Id == 8)
+            {
+                region.Width = 160; region.Height = 22; region.Rows = 1; region.Columns = 1;
 
             }
 

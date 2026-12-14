@@ -184,6 +184,22 @@ namespace UI.Models
             }
         }
 
+        private int _maxFarmMinutes = 5;
+        public int MaxFarmMinutes
+        {
+            get => _maxFarmMinutes;
+            set
+            {
+                int val = Math.Clamp(value, 1, 60);
+                if (_maxFarmMinutes != val)
+                {
+                    _maxFarmMinutes = val;
+                    OnPropertyChanged();
+                    OnChanged();
+                }
+            }
+        }
+
         // ─── Under Region for Healthbar (Exact Current HP Text Box) ───────
         private double _underWidth = 65;
         public double UnderWidth

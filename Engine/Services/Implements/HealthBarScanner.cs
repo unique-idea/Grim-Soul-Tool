@@ -222,6 +222,123 @@ namespace Engine.Services.Implements
             });
         }
 
+        public Task<PlayerHealthInfo> ScanSingleHpBoxFromScreenAsync(int screenX, int screenY, int width, int height, int maxHealth = 120)
+        {
+            if (maxHealth <= 0) maxHealth = 120;
+            if (width <= 4 || height <= 4)
+            {
+                return Task.FromResult(new PlayerHealthInfo
+                {
+                    MaxHealth = maxHealth,
+                    CurrentHealth = -1,
+                    OcrCurrentHp = -1,
+                    TextPercentage = -1,
+                    FinalHealthPercentage = -1,
+                    IsTextValid = false
+                });
+            }
+
+            return Task.Run(() =>
+            {
+                var info = new PlayerHealthInfo
+                {
+                    MaxHealth = maxHealth,
+                    CurrentHealth = -1,
+                    OcrCurrentHp = -1,
+                    TextPercentage = -1,
+                    FinalHealthPercentage = -1,
+                    IsTextValid = false,
+                    DetectionMethod = "None"
+                };
+
+                try
+                {
+                    using var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.CopyFromScreen(screenX, screenY, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                    }
+
+                    // OCR Text ONLY (no red bar visual fallback)
+                    int? currentHp = null;
+                    string detectionMethod = "None";
+                    string lastRawText = string.Empty;
+
+                    if (_tesseractDetector != null && _tesseractDetector.IsAvailable)
+                    {
+                        // Attempt 1: Coral-red HP digits binarized to black on white (3x)
+                        using (var bmp1 = PreprocessHpTextForOcr(bmp, 3))
+                        {
+                            var (hp1, raw1) = _tesseractDetector.RecognizeCurrentHpOnly(bmp1, maxHealth);
+                            if (!string.IsNullOrEmpty(raw1)) lastRawText = raw1;
+                            if (hp1.HasValue && hp1.Value >= 0 && hp1.Value <= maxHealth)
+                            {
+                                currentHp = hp1.Value;
+                                detectionMethod = "RedText3x";
+                            }
+                        }
+
+                        // Attempt 2: Direct 3x Bicubic upscale (handles white/cream/grey digits)
+                        if (!currentHp.HasValue)
+                        {
+                            using var bmp2 = ScaleBitmap(bmp, 3);
+                            var (hp2, raw2) = _tesseractDetector.RecognizeCurrentHpOnly(bmp2, maxHealth);
+                            if (!string.IsNullOrEmpty(raw2)) lastRawText = raw2;
+                            if (hp2.HasValue && hp2.Value >= 0 && hp2.Value <= maxHealth)
+                            {
+                                currentHp = hp2.Value;
+                                detectionMethod = "Direct3x";
+                            }
+                        }
+
+                        // Attempt 3: 2x contrast-enhanced
+                        if (!currentHp.HasValue)
+                        {
+                            using var bmp3 = EnhanceContrastDirect(bmp);
+                            var (hp3, raw3) = _tesseractDetector.RecognizeCurrentHpOnly(bmp3, maxHealth);
+                            if (!string.IsNullOrEmpty(raw3)) lastRawText = raw3;
+                            if (hp3.HasValue && hp3.Value >= 0 && hp3.Value <= maxHealth)
+                            {
+                                currentHp = hp3.Value;
+                                detectionMethod = "Contrast2x";
+                            }
+                        }
+
+                        // Attempt 4: Bright/white digits binarized to black on white (3x)
+                        if (!currentHp.HasValue)
+                        {
+                            using var bmp4 = PreprocessBrightTextForOcr(bmp, 3);
+                            var (hp4, raw4) = _tesseractDetector.RecognizeCurrentHpOnly(bmp4, maxHealth);
+                            if (!string.IsNullOrEmpty(raw4)) lastRawText = raw4;
+                            if (hp4.HasValue && hp4.Value >= 0 && hp4.Value <= maxHealth)
+                            {
+                                currentHp = hp4.Value;
+                                detectionMethod = "BrightText3x";
+                            }
+                        }
+                    }
+
+                    info.RawOcrText = lastRawText;
+                    info.DetectionMethod = detectionMethod;
+
+                    if (currentHp.HasValue && currentHp.Value >= 0 && currentHp.Value <= maxHealth)
+                    {
+                        info.OcrCurrentHp = currentHp.Value;
+                        info.CurrentHealth = currentHp.Value;
+                        info.TextPercentage = Math.Round((currentHp.Value / (double)maxHealth) * 100.0, 1);
+                        info.FinalHealthPercentage = info.TextPercentage;
+                        info.IsTextValid = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[HealthBarScanner HP Start Error]: {ex.Message}");
+                }
+
+                return info;
+            });
+        }
+
         public async Task<PlayerHealthInfo> ScanFromScreenAsync(int screenX, int screenY, int width, int height, int maxHealth = 120, int barHeightPercent = 25)
         {
             int barH = (int)(height * (barHeightPercent / 100.0));
@@ -391,7 +508,60 @@ namespace Engine.Services.Implements
             return dst;
         }
 
-        private static bool IsRedHpBarColorHSV(byte r, byte g, byte b)
+        /// <summary>
+        /// Binarize bright/white/cream UI digits (e.g. HP numbers inside Inventory/Chest panel) to black on white.
+        /// </summary>
+        private static Bitmap PreprocessBrightTextForOcr(Bitmap src, int factor)
+        {
+            int w = src.Width * factor;
+            int h = src.Height * factor;
+
+            var dst = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.DrawImage(src, 0, 0, w, h);
+            }
+
+            var rect = new Rectangle(0, 0, w, h);
+            BitmapData data = dst.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+            byte[] bytes = new byte[Math.Abs(data.Stride) * h];
+            Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+
+            for (int y = 0; y < h; y++)
+            {
+                int rowOffset = y * data.Stride;
+                for (int x = 0; x < w; x++)
+                {
+                    int px = rowOffset + (x * 3);
+                    byte b = bytes[px];
+                    byte g = bytes[px + 1];
+                    byte r = bytes[px + 2];
+
+                    int lum = (r * 299 + g * 587 + b * 114) / 1000;
+                    if (lum >= 155)
+                    {
+                        bytes[px] = 0;
+                        bytes[px + 1] = 0;
+                        bytes[px + 2] = 0;
+                    }
+                    else
+                    {
+                        bytes[px] = 255;
+                        bytes[px + 1] = 255;
+                        bytes[px + 2] = 255;
+                    }
+                }
+            }
+
+            Marshal.Copy(bytes, 0, data.Scan0, bytes.Length);
+            dst.UnlockBits(data);
+
+            return dst;
+        }
+
+        public static bool IsRedHpBarColorHSV(byte r, byte g, byte b)
         {
             if (r < 115 || r <= g + 15 || r <= b + 15) return false;
 

@@ -85,5 +85,16 @@ namespace Engine.Services.Interfaces
         /// Locates the top-right close (X) button of an open travel popup from a bitmap.
         /// </summary>
         DetectedMapLocation? FindPopupCloseButtonFromBitmap(Bitmap bitmap, int screenOffsetX = 0, int screenOffsetY = 0);
+
+        /// <summary>
+        /// Detects a Global Map Event Popup (narrower centered gold dialog with title on the top-right and [CLOSE]/[SHOW] buttons at bottom)
+        /// and returns the screen coordinates of the bottom-left [CLOSE] button, or null if no event popup is open.
+        /// </summary>
+        DetectedMapLocation? FindEventPopupCloseButtonFromScreen(int mrX, int mrY, int mrW, int mrH);
+
+        /// <summary>
+        /// Detects a Global Map Event Popup from a captured bitmap and returns its bottom-left [CLOSE] button coordinates.
+        /// </summary>
+        DetectedMapLocation? FindEventPopupCloseButtonFromBitmap(Bitmap bitmap, int screenOffsetX = 0, int screenOffsetY = 0);
     }
 }

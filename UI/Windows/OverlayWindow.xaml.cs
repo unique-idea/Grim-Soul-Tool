@@ -191,7 +191,19 @@ namespace UI.Windows
             _subRegions.Add(r4);
             _subRegions.Add(r5);
             _subRegions.Add(r6);
+            // R8: HP Start (monitors HP displayed inside Inventory / Chest UI to abort & fight if attacked while looting)
+            var r8 = new SubRegion(8, "HP Start", Color.FromRgb(255, 64, 129), 680, 75, 160, 22, rows: 1, columns: 1)
+            {
+                HasGrid = false,
+                HasGridSettings = false,
+                HasInterval = true,
+                ScanIntervalMs = 500,
+                MaxHealthValue = 120,
+                HealThresholdPercent = 50
+            };
+
             _subRegions.Add(r7);
+            _subRegions.Add(r8);
 
             foreach (var r in _subRegions)
             {
